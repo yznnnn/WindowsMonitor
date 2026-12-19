@@ -60,6 +60,12 @@ struct NetworkInterfaceSample {
     double transmitBytesPerSecond = 0.0;
 };
 
+struct NetworkRateSummary {
+    bool valid = false;
+    double receiveBytesPerSecond = 0.0;
+    double transmitBytesPerSecond = 0.0;
+};
+
 struct DetailsSample {
     bool sampled = false;
     std::vector<double> cores;
@@ -97,5 +103,9 @@ bool ComputeNetworkRate(std::uint64_t previousReceive, std::uint64_t previousTra
                         std::uint64_t currentReceive, std::uint64_t currentTransmit,
                         double elapsedSeconds, double& receiveBytesPerSecond,
                         double& transmitBytesPerSecond);
+// Sums the rates of connected adapters that have a valid sample. This is the
+// whole-machine speed shown in the taskbar; disconnected adapters and adapters
+// still waiting for a baseline are excluded.
+NetworkRateSummary AggregateNetworkRates(const std::vector<NetworkInterfaceSample>& networks);
 
 }  // namespace wm

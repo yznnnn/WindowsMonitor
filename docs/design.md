@@ -17,6 +17,7 @@
 | GPU | DXGI 枚举适配器 + PDH `GPU Engine` / `GPU Adapter Memory`，已实现 |
 | 每网卡网速与 IP | IP Helper `GetAdaptersAddresses`（首选单播地址）+ `GetIfTable2`，64 位收发字节计数差值 / QPC 实际间隔，已实现 |
 | 温度 | 独立可选的 `SensorHost.exe`，.NET Framework C# + LibreHardwareMonitorLib 0.9.4，命名管道 IPC，已实现 |
+| 任务栏监控条 | 每个 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 一个无激活透明子窗口，每屏独立 DPI，默认开启，已实现 |
 | 打包 | 主程序单 exe；可选温度功能附带 SensorHost 和第三方 DLL，后续加签名安装包 |
 
 严格来说 C++ 和 Rust 对这个程序的运行时效率没有可测差异。选择 C++ 是因为 Win32、PDH、COM 和托盘 API 可以直接使用，二进制没有额外运行时依赖。
@@ -29,13 +30,14 @@ WindowsMonitor.exe（普通用户权限，单进程）
 │  ├─ 隐藏的顶层窗口：接收 TaskbarCreated、电源、会话通知
 │  ├─ 托盘图标与右键菜单
 │  ├─ 按需创建的详情弹窗
-│  └─ 按需创建的迷你条（始终置顶、不激活）
+│  ├─ 按需创建的迷你条（始终置顶、不激活）
+│  └─ 每个任务栏一个的任务栏监控条（透明、不激活子窗口）
 └─ Sampler 线程
    ├─ CPU 总占用
    ├─ 物理内存
    ├─ 自身 CPU / 私有字节 / GDI / USER 对象
    ├─ 详情弹窗或迷你条可见时：每核 CPU、GPU（PDH）
-   └─ 详情弹窗可见时：每网卡接收/发送速率与 IP 地址（IP Helper）
+   └─ 详情弹窗可见或任务栏监控开启时：每网卡接收/发送速率与 IP 地址（IP Helper）
 
 可选（温度功能启用时才启动）：
 WindowsMonitor.SensorHost.exe（.NET Framework C#）
@@ -51,7 +53,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - CPU 和自身 CPU 使用两次累计值求差；时间间隔使用实际经过时间，不假设正好 1 秒。
 - 睡眠、锁屏或用户暂停时停止采样；恢复后重新建立基准，丢弃第一次可能产生尖峰的样本。
 - 采样线程只把最新 `Snapshot` 写入一个小型互斥保护的最新值缓冲区；UI 读取快照，不直接调用采样 API。
-- 主程序只在托盘图标、tooltip、详情弹窗或迷你条实际需要时更新对应数据。GPU 和每核 CPU 的 PDH 查询在详情弹窗或迷你条可见时打开；两者都不可见后关闭查询。每网卡网速和 IP 只在详情弹窗可见时读取，只显示迷你条时不启用；详情关闭后清空网速基准。温度辅助进程只在菜单启用温度监控后运行，关闭温度监控或退出主程序时停止。
+- 主程序只在托盘图标、tooltip、详情弹窗、迷你条或任务栏监控条实际需要时更新对应数据。GPU 和每核 CPU 的 PDH 查询在详情弹窗或迷你条可见时打开；两者都不可见后关闭查询。每网卡网速和 IP 在详情弹窗可见或任务栏监控开启时读取；任务栏监控条只用合计速率，只显示迷你条时不启用；详情关闭且任务栏监控关闭后清空网速基准。温度辅助进程只在菜单启用温度监控后运行，关闭温度监控或退出主程序时停止。
 - 稳态不写磁盘；开机启动只改 HKCU 下的 Run 键。
 
 ## 托盘与详情弹窗
@@ -74,8 +76,22 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 启用状态也保存在同一注册表键，程序重启后恢复；默认关闭。
 - 支持 Per-Monitor DPI；处理 `WM_DPICHANGED` 后重新计算尺寸并吸附到工作区。
 - 使用 `SHQueryUserNotificationState` 检测全屏/演示模式，检测到时隐藏迷你条；退出全屏后下一个采样周期恢复显示。
-- 不使用 `SetParent` 注入 Explorer 任务栏，也不使用全局鼠标钩子。
-- 迷你条可见时显示 GPU，因此也会启用详情采样（每核 PDH 同时运行）；两者都关闭后停止详情采样。每网卡网速只在详情弹窗可见时启用，迷你条单独显示时不采样网速。
+- 迷你条不使用 `SetParent` 注入 Explorer 任务栏，也不使用全局鼠标钩子；任务栏监控条是独立实现，见下一节。
+- 迷你条可见时显示 GPU，因此也会启用详情采样（每核 PDH 同时运行）；两者都关闭后停止详情采样。迷你条本身不会开启网速采样；任务栏监控条见下一节。
+
+## 任务栏监控条（每显示器，已实现）
+
+- 默认开启；托盘右键菜单“在任务栏显示监控”可以开关，状态保存在 `HKCU\Software\WindowsMonitor\TaskbarBarEnabled`。程序启动时读取该值，没有值时默认开启。
+- 使用 `EnumWindows` 枚举所有 `Shell_TrayWnd` 和 `Shell_SecondaryTrayWnd`，每个任务栏对应一个 `TaskbarBar` 条目。自动隐藏或全屏时任务栏宿主可能暂时不可见，因此枚举时不要求可见；宿主句柄消失或不再出现在枚举中时销毁对应窗口，新出现的任务栏会补建。
+- 每个监控条是带 `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` 的子窗口。由于直接把带 `WS_EX_LAYERED` 的 `WS_CHILD` 窗口创建到 Explorer 任务栏下会失败，先创建隐藏的顶层 `WS_POPUP` 分层窗口，再 `SetParent` 到任务栏并设置 `WS_CHILD` 样式。窗口由本进程拥有，不注入代码、不安装全局钩子。
+- 横向任务栏：宽 176 逻辑像素，高度为任务栏高度减去上下各 2 逻辑像素，垂直居中。优先使用任务栏子窗口 `TrayNotifyWnd` 的左边缘作为通知区起点；Windows 11 副任务栏没有 `TrayNotifyWnd`，从右边缘留出 88 逻辑像素给时钟。每次采样重新读取任务栏和通知区矩形，任务栏图标宽度变化或 DPI 改变时自动重新定位。
+- 每个子窗口的 DPI 来自其任务栏宿主 `GetDpiForWindow`，同一程序在 100% / 125% / 150% 的屏幕上分别按各自 DPI 绘制。纵向任务栏有单列四行布局分支（当前环境未实测），放在通知区上方。
+- 横向布局为两行两列：左列 `↑` 上传、`↓` 下载，右列 `CPU: xx%`、`内存: xx%`。网络速率由 `AggregateNetworkRates` 对所有 `connected && ratesValid` 的网卡求和；没有有效速率时显示 `—`，不伪造 0。CPU / 内存无效时同样显示 `—`；暂停时显示“已暂停”。
+- 使用 GDI+ 绘制到 32 位预乘 alpha DIB，再通过 `UpdateLayeredWindow` 合成；文本颜色按 `HKCU\...\Themes\Personalize\SystemUsesLightTheme` 选择深色或浅色。若分层更新失败，回退为色键透明（`LWA_COLORKEY`）和单色位图文字。
+- 点击不激活：`WS_EX_NOACTIVATE`，`WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。左键向隐藏窗口发送被点击的监控条 HWND，用于以该条为锚点打开详情弹窗；右键打开与托盘相同的菜单。
+- `TaskbarCreated`（Explorer 重启）、`WM_DISPLAYCHANGE`、每次采样都会同步任务栏列表并重建失效窗口。任务栏自动隐藏或被全屏应用遮挡时由 Windows 自己隐藏子窗口，程序不再额外做全局全屏隐藏判断；锁屏/睡眠只暂停采样，不销毁监控条。
+- 该方案依赖 Explorer 的任务栏窗口类及 `TrayNotifyWnd` 布局，不是公开扩展接口。Windows 11 副任务栏的 88 逻辑像素是经验回退值；若系统任务栏布局大幅变化，可能需要调整 `TaskbarBar` 中的定位。
+- 任务栏监控条只显示 CPU、内存和网速，不显示每核 / GPU，因此只启用 `SetNetworkActive`，不启用详情采样（每核 / GPU PDH）。
 
 ## GPU 采集
 
@@ -105,10 +121,10 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 从同一个 `GetAdaptersAddresses` 结果读取 `FirstUnicastAddress`，只收集 `DadState == IpDadStatePreferred` 且 `ValidLifetime != 0` 的地址；IPv4 与 IPv6 分开保存，避免显示 Tentative、Duplicate、Deprecated 或已失效地址。IPv6 scope id 非零时以 `%scope` 形式附加。
 - 速率 = 本次与上次的累计字节差 / 两次采样间的 QPC 实际时间差；不假设间隔正好为 1 秒，也不显示累计总量。
 - `OperStatus == IfOperStatusUp` 且 `MediaConnectState == MediaConnectStateConnected` 才视为已连接。断开适配器仍列出并显示“已断开”；已连接但还没有基准时显示“采样中…”，IP Helper 失败时显示“不可用”，不用假 0 代替不可用指标。
-- 新网卡、重连网卡、计数器回退、非正或过短（小于 0.2 秒）的时间间隔都会使该帧速率无效并重建基准；暂停、锁屏、睡眠或关闭详情弹窗时清空基准，恢复后第一帧不显示尖峰。
+- 新网卡、重连网卡、计数器回退、非正或过短（小于 0.2 秒）的时间间隔都会使该帧速率无效并重建基准；暂停、锁屏、睡眠或详情关闭且任务栏监控关闭时清空基准，恢复后第一帧不显示尖峰。
 - 列表先按连接状态、再按 LUID 排序，保持同一会话内的相对稳定；若两个适配器的友好名称相同，界面附加适配器描述用于区分。
 - 已连接网卡第二行显示 `IPv4 ... · IPv6 ...`，IPv4 在前；同族多个地址以 ` / ` 连接，过长时末尾省略。已连接但没有首选地址时显示“无 IP 地址”；已断开网卡只显示名称和“已断开”，不占用 IP/速率行。
-- 只在详情弹窗可见时采样；迷你条单独可见时不启用，保持托盘常驻路径轻量。
+- 只在详情弹窗可见或任务栏监控开启时采样；只显示迷你条时不启用，保持托盘常驻路径轻量。
 
 ## 温度模块（可选，已实现）
 
@@ -171,6 +187,12 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 读取首选 IPv4/IPv6 单播地址并在详情弹窗按网卡显示
 - 详情弹窗按网卡显示，断开/无 IP/采样中/不可用状态明确区分
 - 网速基准在暂停、锁屏、睡眠和关闭详情后重建
+
+### M7：每显示器任务栏监控（已实现）
+
+- 每个 Windows 任务栏一个透明、无激活的子窗口；跟随 Explorer 重启、显示器变化和不同 DPI
+- 显示上传/下载合计网速、CPU 和内存；左键详情、右键菜单；默认开启并可从托盘菜单关闭
+- 待完善：对第三方任务栏/非默认任务栏布局的兼容性、开启任务栏监控后的长期资源实测
 
 ## 验收目标
 

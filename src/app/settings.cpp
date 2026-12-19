@@ -87,4 +87,25 @@ void SaveTemperatureEnabled(bool enabled) {
     RegCloseKey(key);
 }
 
+bool LoadTaskbarBarEnabled() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return true;
+    }
+    DWORD enabled = 1;
+    ReadDword(key, L"TaskbarBarEnabled", enabled);
+    RegCloseKey(key);
+    return enabled != 0;
+}
+
+void SaveTaskbarBarEnabled(bool enabled) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    WriteDword(key, L"TaskbarBarEnabled", enabled ? 1 : 0);
+    RegCloseKey(key);
+}
+
 }  // namespace wm

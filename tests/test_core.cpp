@@ -101,6 +101,47 @@ void TestNetworkRate() {
            "an invalid network sample should not overwrite output rates");
 }
 
+void TestAggregateNetworkRates() {
+    std::vector<wm::NetworkInterfaceSample> networks(4);
+    networks[0].connected = true;
+    networks[0].ratesValid = true;
+    networks[0].receiveBytesPerSecond = 100.0;
+    networks[0].transmitBytesPerSecond = 50.0;
+    networks[1].connected = true;
+    networks[1].ratesValid = true;
+    networks[1].receiveBytesPerSecond = 200.0;
+    networks[1].transmitBytesPerSecond = 75.0;
+    networks[2].connected = false;
+    networks[2].ratesValid = true;
+    networks[2].receiveBytesPerSecond = 1000.0;
+    networks[2].transmitBytesPerSecond = 1000.0;
+    networks[3].connected = true;
+    networks[3].ratesValid = false;
+    networks[3].receiveBytesPerSecond = 500.0;
+    networks[3].transmitBytesPerSecond = 500.0;
+
+    const wm::NetworkRateSummary summary = wm::AggregateNetworkRates(networks);
+    Expect(summary.valid, "connected adapters with valid rates should aggregate");
+    Expect(NearlyEqual(summary.receiveBytesPerSecond, 300.0),
+           "aggregate receive rate should sum valid connected adapters");
+    Expect(NearlyEqual(summary.transmitBytesPerSecond, 125.0),
+           "aggregate transmit rate should sum valid connected adapters");
+
+    std::vector<wm::NetworkInterfaceSample> pending(2);
+    pending[0].connected = true;
+    pending[1].connected = false;
+    pending[1].ratesValid = true;
+    pending[1].receiveBytesPerSecond = 42.0;
+    const wm::NetworkRateSummary unavailable = wm::AggregateNetworkRates(pending);
+    Expect(!unavailable.valid, "no connected adapter with a valid rate should be unavailable");
+    Expect(NearlyEqual(unavailable.receiveBytesPerSecond, 0.0) &&
+               NearlyEqual(unavailable.transmitBytesPerSecond, 0.0),
+           "unavailable aggregate should not expose stale or disconnected rates");
+
+    Expect(!wm::AggregateNetworkRates({}).valid,
+           "an empty adapter list should not produce a zero rate");
+}
+
 void TestLatestValue() {
     wm::LatestValue<int> buffer;
     for (int i = 1; i <= 100; ++i) {
@@ -159,6 +200,7 @@ int main() {
     TestCpuUsage();
     TestMemoryUsage();
     TestNetworkRate();
+    TestAggregateNetworkRates();
     TestLatestValue();
     TestGpuLuidParsing();
 

@@ -54,4 +54,20 @@ bool ComputeNetworkRate(std::uint64_t previousReceive, std::uint64_t previousTra
     return true;
 }
 
+NetworkRateSummary AggregateNetworkRates(const std::vector<NetworkInterfaceSample>& networks) {
+    NetworkRateSummary summary;
+    for (const NetworkInterfaceSample& network : networks) {
+        if (!network.connected || !network.ratesValid ||
+            !std::isfinite(network.receiveBytesPerSecond) ||
+            !std::isfinite(network.transmitBytesPerSecond) ||
+            network.receiveBytesPerSecond < 0.0 || network.transmitBytesPerSecond < 0.0) {
+            continue;
+        }
+        summary.valid = true;
+        summary.receiveBytesPerSecond += network.receiveBytesPerSecond;
+        summary.transmitBytesPerSecond += network.transmitBytesPerSecond;
+    }
+    return summary;
+}
+
 }  // namespace wm

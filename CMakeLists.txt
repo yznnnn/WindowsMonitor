@@ -63,6 +63,7 @@ add_executable(WindowsMonitor WIN32
   src/app/tray_icon.cpp
   src/app/flyout.cpp
   src/app/mini_bar.cpp
+  src/app/taskbar_bar.cpp
   src/app/settings.cpp
   src/app/autostart.cpp
   src/app/win32_utils.cpp

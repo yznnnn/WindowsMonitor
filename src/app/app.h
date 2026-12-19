@@ -12,6 +12,7 @@ namespace wm {
 class Flyout;
 class MiniBar;
 class Sampler;
+class TaskbarBar;
 class TemperatureClient;
 class TrayIcon;
 
@@ -31,6 +32,7 @@ private:
     static constexpr UINT kShowMessage = WM_APP + 3;
     static constexpr UINT kMiniBarClickMessage = WM_APP + 4;
     static constexpr UINT kMiniBarMenuMessage = WM_APP + 5;
+    static constexpr UINT kTaskbarBarClickMessage = WM_APP + 6;
     static constexpr UINT kTrayIconId = 1;
 
     static LRESULT CALLBACK HiddenWindowProc(HWND window, UINT message, WPARAM wParam,
@@ -47,7 +49,8 @@ private:
     void HandleMenuCommand(UINT command);
     void SetPaused(bool paused);
     void SetMiniBarEnabled(bool enabled);
-    void UpdateMiniBarAndDetails();
+    void SetTaskbarBarEnabled(bool enabled);
+    void UpdateBarsAndDetails();
     void SetTemperatureEnabled(bool enabled);
     void RestartTemperature(bool elevate);
     void RefreshTemperatureState();
@@ -64,6 +67,7 @@ private:
     std::unique_ptr<TrayIcon> tray_;
     std::unique_ptr<Flyout> flyout_;
     std::unique_ptr<MiniBar> miniBar_;
+    std::unique_ptr<TaskbarBar> taskbarBar_;
     std::unique_ptr<TemperatureClient> temperature_;
 
     ULONG_PTR gdiplusToken_ = 0;
@@ -73,6 +77,7 @@ private:
     bool hasSnapshot_ = false;
     bool paused_ = false;
     bool miniBarEnabled_ = false;
+    bool taskbarBarEnabled_ = true;
     bool temperatureEnabled_ = false;
     int lastIconBucket_ = -1;
 };

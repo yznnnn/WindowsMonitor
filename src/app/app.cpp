@@ -4,6 +4,7 @@
 #include "app/flyout.h"
 #include "app/mini_bar.h"
 #include "app/settings.h"
+#include "app/taskbar_bar.h"
 #include "app/tray_icon.h"
 #include "app/win32_utils.h"
 #include "core/sampler.h"
@@ -30,6 +31,7 @@ enum : UINT {
     kCommandMiniBar = 1005,
     kCommandTemperature = 1006,
     kCommandTemperatureElevated = 1007,
+    kCommandTaskbarBar = 1008,
 };
 
 constexpr wchar_t kMutexName[] = L"Local\\WindowsMonitor.SingleInstance";
@@ -111,13 +113,14 @@ bool App::Initialize() {
     tray_->Add();
     sampler_->Start();
     miniBarEnabled_ = LoadMiniBarSettings().enabled;
+    taskbarBarEnabled_ = LoadTaskbarBarEnabled();
     temperatureEnabled_ = LoadTemperatureEnabled();
     if (temperatureEnabled_) {
         temperature_ = std::make_unique<TemperatureClient>();
         temperature_->Start(false);
     }
     RefreshTemperatureState();
-    UpdateMiniBarAndDetails();
+    UpdateBarsAndDetails();
     return true;
 }
 
@@ -139,6 +142,7 @@ void App::Cleanup() {
         temperature_.reset();
     }
     miniBar_.reset();
+    taskbarBar_.reset();
     flyout_.reset();
     if (window_ != nullptr && IsWindow(window_)) {
         DestroyWindow(window_);
@@ -174,6 +178,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             tray_->ReAdd();
             UpdateTray(true);
         }
+        UpdateBarsAndDetails();
         return 0;
     }
 
@@ -211,6 +216,22 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
 
         case kMiniBarMenuMessage:
             ShowContextMenu();
+            return 0;
+
+        case kTaskbarBarClickMessage: {
+            const HWND barWindow = reinterpret_cast<HWND>(wParam);
+            RECT anchor{};
+            if (barWindow != nullptr && IsWindow(barWindow) &&
+                GetWindowRect(barWindow, &anchor)) {
+                ShowFlyout(&anchor);
+            } else {
+                ShowFlyout();
+            }
+            return 0;
+        }
+
+        case WM_DISPLAYCHANGE:
+            UpdateBarsAndDetails();
             return 0;
 
         case WM_WTSSESSION_CHANGE:
@@ -293,7 +314,7 @@ void App::OnSnapshot() {
     if (flyout_ && flyout_->IsVisible()) {
         flyout_->Update(latest_, paused_);
     }
-    UpdateMiniBarAndDetails();
+    UpdateBarsAndDetails();
 }
 
 std::wstring App::MakeTooltip() const {
@@ -446,6 +467,8 @@ void App::ShowContextMenu() {
     AppendMenuW(menu, MF_STRING, kCommandPause, paused_ ? L"继续刷新" : L"暂停刷新");
     AppendMenuW(menu, MF_STRING | (miniBarEnabled_ ? MF_CHECKED : MF_UNCHECKED),
                 kCommandMiniBar, L"显示迷你条");
+    AppendMenuW(menu, MF_STRING | (taskbarBarEnabled_ ? MF_CHECKED : MF_UNCHECKED),
+                kCommandTaskbarBar, L"在任务栏显示监控");
     AppendMenuW(menu, MF_STRING | (temperatureEnabled_ ? MF_CHECKED : MF_UNCHECKED),
                 kCommandTemperature, L"温度监控");
     AppendMenuW(menu, MF_STRING, kCommandTemperatureElevated, L"以管理员身份重启温度监控");
@@ -494,6 +517,10 @@ void App::HandleMenuCommand(UINT command) {
             SetMiniBarEnabled(!miniBarEnabled_);
             break;
 
+        case kCommandTaskbarBar:
+            SetTaskbarBarEnabled(!taskbarBarEnabled_);
+            break;
+
         case kCommandTemperature:
             SetTemperatureEnabled(!temperatureEnabled_);
             break;
@@ -516,7 +543,7 @@ void App::SetPaused(bool paused) {
     if (flyout_ && flyout_->IsVisible()) {
         flyout_->Update(latest_, paused_);
     }
-    UpdateMiniBarAndDetails();
+    UpdateBarsAndDetails();
 }
 
 void App::SetMiniBarEnabled(bool enabled) {
@@ -530,13 +557,27 @@ void App::SetMiniBarEnabled(bool enabled) {
     } else if (miniBar_) {
         miniBar_->Hide();
     }
-    UpdateMiniBarAndDetails();
+    UpdateBarsAndDetails();
     if (flyout_ && flyout_->IsVisible()) {
         flyout_->Update(latest_, paused_);
     }
 }
 
-void App::UpdateMiniBarAndDetails() {
+void App::SetTaskbarBarEnabled(bool enabled) {
+    taskbarBarEnabled_ = enabled;
+    SaveTaskbarBarEnabled(enabled);
+    if (enabled) {
+        if (!taskbarBar_) {
+            taskbarBar_ = std::make_unique<TaskbarBar>(instance_, window_, kTaskbarBarClickMessage,
+                                                       kMiniBarMenuMessage);
+        }
+    } else {
+        taskbarBar_.reset();
+    }
+    UpdateBarsAndDetails();
+}
+
+void App::UpdateBarsAndDetails() {
     const bool fullscreen = miniBarEnabled_ && IsFullscreenOrPresentationActive();
     if (miniBarEnabled_ && !fullscreen) {
         if (!miniBar_) {
@@ -552,11 +593,22 @@ void App::UpdateMiniBarAndDetails() {
         miniBar_->Hide();
     }
 
+    if (taskbarBarEnabled_) {
+        if (!taskbarBar_) {
+            taskbarBar_ = std::make_unique<TaskbarBar>(instance_, window_, kTaskbarBarClickMessage,
+                                                       kMiniBarMenuMessage);
+        }
+        taskbarBar_->Update(latest_, paused_);
+    } else if (taskbarBar_) {
+        taskbarBar_->Hide();
+    }
+
     if (sampler_) {
         const bool flyoutVisible = flyout_ && flyout_->IsVisible();
+        const bool taskbarVisible = taskbarBarEnabled_;
         const bool detailsActive = flyoutVisible || (miniBarEnabled_ && !fullscreen);
         sampler_->SetDetailsActive(detailsActive);
-        sampler_->SetNetworkActive(flyoutVisible);
+        sampler_->SetNetworkActive(flyoutVisible || taskbarVisible);
     }
 }
 
@@ -578,7 +630,7 @@ void App::SetTemperatureEnabled(bool enabled) {
     if (flyout_ && flyout_->IsVisible()) {
         flyout_->Update(latest_, paused_);
     }
-    UpdateMiniBarAndDetails();
+    UpdateBarsAndDetails();
 }
 
 void App::RestartTemperature(bool elevate) {
@@ -594,7 +646,7 @@ void App::RestartTemperature(bool elevate) {
     if (flyout_ && flyout_->IsVisible()) {
         flyout_->Update(latest_, paused_);
     }
-    UpdateMiniBarAndDetails();
+    UpdateBarsAndDetails();
 }
 
 void App::RefreshTemperatureState() {

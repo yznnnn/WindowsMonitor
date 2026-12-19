@@ -66,4 +66,25 @@ void SaveMiniBarPosition(int x, int y) {
     RegCloseKey(key);
 }
 
+bool LoadTemperatureEnabled() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD enabled = 0;
+    const bool found = ReadDword(key, L"TemperatureEnabled", enabled);
+    RegCloseKey(key);
+    return found && enabled != 0;
+}
+
+void SaveTemperatureEnabled(bool enabled) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    WriteDword(key, L"TemperatureEnabled", enabled ? 1 : 0);
+    RegCloseKey(key);
+}
+
 }  // namespace wm

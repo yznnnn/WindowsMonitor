@@ -7,6 +7,7 @@
 #include "app/tray_icon.h"
 #include "app/win32_utils.h"
 #include "core/sampler.h"
+#include "core/temperature_client.h"
 
 #include <objidl.h>
 #include <gdiplus.h>
@@ -27,6 +28,8 @@ enum : UINT {
     kCommandAutostart = 1003,
     kCommandExit = 1004,
     kCommandMiniBar = 1005,
+    kCommandTemperature = 1006,
+    kCommandTemperatureElevated = 1007,
 };
 
 constexpr wchar_t kMutexName[] = L"Local\\WindowsMonitor.SingleInstance";
@@ -108,6 +111,12 @@ bool App::Initialize() {
     tray_->Add();
     sampler_->Start();
     miniBarEnabled_ = LoadMiniBarSettings().enabled;
+    temperatureEnabled_ = LoadTemperatureEnabled();
+    if (temperatureEnabled_) {
+        temperature_ = std::make_unique<TemperatureClient>();
+        temperature_->Start(false);
+    }
+    RefreshTemperatureState();
     UpdateMiniBarAndDetails();
     return true;
 }
@@ -124,6 +133,10 @@ void App::Cleanup() {
     if (tray_) {
         tray_->Remove();
         tray_.reset();
+    }
+    if (temperature_) {
+        temperature_->Stop();
+        temperature_.reset();
     }
     miniBar_.reset();
     flyout_.reset();
@@ -274,6 +287,7 @@ void App::OnSnapshot() {
         return;
     }
     latest_ = sampler_->Latest();
+    RefreshTemperatureState();
     hasSnapshot_ = true;
     UpdateTray(false);
     if (flyout_ && flyout_->IsVisible()) {
@@ -312,6 +326,33 @@ std::wstring App::MakeTooltip() const {
         StringCchPrintfW(selfBuffer, _countof(selfBuffer), L"\n自身 %.2f%%  ·  %ls",
                          latest_.self.cpuPercent, memory.c_str());
         tip += selfBuffer;
+    }
+    if (latest_.temperatureEnabled && !latest_.temperatures.empty()) {
+        const TemperatureReading* cpu = nullptr;
+        const TemperatureReading* gpu = nullptr;
+        for (const TemperatureReading& reading : latest_.temperatures) {
+            if (cpu == nullptr && reading.category == L"cpu") {
+                cpu = &reading;
+            }
+            if (gpu == nullptr && reading.category == L"gpu") {
+                gpu = &reading;
+            }
+        }
+        if (cpu != nullptr || gpu != nullptr) {
+            wchar_t temperatureBuffer[96]{};
+            if (cpu != nullptr && gpu != nullptr) {
+                StringCchPrintfW(temperatureBuffer, _countof(temperatureBuffer),
+                                 L"CPU %.0f°C  ·  GPU %.0f°C", cpu->celsius, gpu->celsius);
+            } else if (cpu != nullptr) {
+                StringCchPrintfW(temperatureBuffer, _countof(temperatureBuffer), L"CPU %.0f°C",
+                                 cpu->celsius);
+            } else {
+                StringCchPrintfW(temperatureBuffer, _countof(temperatureBuffer), L"GPU %.0f°C",
+                                 gpu->celsius);
+            }
+            tip += L"\n";
+            tip += temperatureBuffer;
+        }
     }
     return tip;
 }
@@ -404,6 +445,9 @@ void App::ShowContextMenu() {
     AppendMenuW(menu, MF_STRING, kCommandPause, paused_ ? L"继续刷新" : L"暂停刷新");
     AppendMenuW(menu, MF_STRING | (miniBarEnabled_ ? MF_CHECKED : MF_UNCHECKED),
                 kCommandMiniBar, L"显示迷你条");
+    AppendMenuW(menu, MF_STRING | (temperatureEnabled_ ? MF_CHECKED : MF_UNCHECKED),
+                kCommandTemperature, L"温度监控");
+    AppendMenuW(menu, MF_STRING, kCommandTemperatureElevated, L"以管理员身份重启温度监控");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (IsAutostartEnabled() ? MF_CHECKED : MF_UNCHECKED),
                 kCommandAutostart, L"开机启动");
@@ -447,6 +491,14 @@ void App::HandleMenuCommand(UINT command) {
 
         case kCommandMiniBar:
             SetMiniBarEnabled(!miniBarEnabled_);
+            break;
+
+        case kCommandTemperature:
+            SetTemperatureEnabled(!temperatureEnabled_);
+            break;
+
+        case kCommandTemperatureElevated:
+            RestartTemperature(true);
             break;
 
         default:
@@ -503,6 +555,60 @@ void App::UpdateMiniBarAndDetails() {
         const bool detailsActive =
             (flyout_ && flyout_->IsVisible()) || (miniBarEnabled_ && !fullscreen);
         sampler_->SetDetailsActive(detailsActive);
+    }
+}
+
+void App::SetTemperatureEnabled(bool enabled) {
+    temperatureEnabled_ = enabled;
+    SaveTemperatureEnabled(enabled);
+    if (enabled) {
+        if (!temperature_) {
+            temperature_ = std::make_unique<TemperatureClient>();
+        }
+        if (!temperature_->IsRunning()) {
+            temperature_->Start(false);
+        }
+    } else if (temperature_) {
+        temperature_->Stop();
+    }
+    RefreshTemperatureState();
+    UpdateTray(true);
+    if (flyout_ && flyout_->IsVisible()) {
+        flyout_->Update(latest_, paused_);
+    }
+    UpdateMiniBarAndDetails();
+}
+
+void App::RestartTemperature(bool elevate) {
+    if (!temperature_) {
+        temperature_ = std::make_unique<TemperatureClient>();
+    }
+    temperatureEnabled_ = true;
+    SaveTemperatureEnabled(true);
+    temperature_->Stop();
+    temperature_->Start(elevate);
+    RefreshTemperatureState();
+    UpdateTray(true);
+    if (flyout_ && flyout_->IsVisible()) {
+        flyout_->Update(latest_, paused_);
+    }
+    UpdateMiniBarAndDetails();
+}
+
+void App::RefreshTemperatureState() {
+    latest_.temperatureEnabled = temperatureEnabled_;
+    latest_.temperatureConnected = false;
+    latest_.temperatureElevated = false;
+    latest_.temperatureStatus.clear();
+    latest_.temperatures.clear();
+    if (temperatureEnabled_ && temperature_) {
+        const TemperatureState state = temperature_->Latest();
+        latest_.temperatureConnected = state.connected;
+        latest_.temperatureElevated = state.elevated;
+        latest_.temperatureStatus = state.status;
+        latest_.temperatures = state.readings;
+    } else if (temperatureEnabled_) {
+        latest_.temperatureStatus = L"温度辅助进程未启动";
     }
 }
 

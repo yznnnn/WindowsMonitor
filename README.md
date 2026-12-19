@@ -1,6 +1,6 @@
 # WindowsMonitor
 
-一个面向 Windows 10/11 的低占用托盘性能监控工具。原生 C++20 / Win32，单进程，1 Hz 采集 CPU、物理内存和 GPU；托盘图标、悬停提示、详情弹窗、迷你条、暂停、开机启动和自身资源监控均可用。
+一个面向 Windows 10/11 的低占用托盘性能监控工具。原生 C++20 / Win32，1 Hz 采集 CPU、物理内存和 GPU；托盘图标、悬停提示、详情弹窗、迷你条、暂停、开机启动和自身资源监控均可用，另提供可选的温度辅助进程。
 
 ## 当前功能
 
@@ -8,6 +8,7 @@
 - 每核 CPU：PDH `Processor Information(*)\% Processor Time`，在详情弹窗或迷你条可见时采样
 - 物理内存：`GlobalMemoryStatusEx`
 - GPU：DXGI 枚举适配器，PDH `GPU Engine` 聚合占用率，`GPU Adapter Memory` 读取专用/共享显存
+- 可选温度：独立 `WindowsMonitor.SensorHost.exe`，通过 LibreHardwareMonitorLib 读取 CPU/GPU 温度，经命名管道发送给主程序
 - 托盘动态图标：环形进度显示 CPU 使用率
 - 悬停提示：CPU、内存和工具自身占用
 - 左键托盘图标：打开详情弹窗
@@ -18,7 +19,7 @@
 - 锁屏、睡眠时暂停采样；恢复后重置采样基准
 - 自身资源监控：CPU、私有内存、GDI/USER 对象
 
-尚未实现：可选温度辅助进程。界面不会用 0 或假数据代替不可用指标。
+尚未实现：安装包/签名、24 小时 soak test、每显示器独立迷你条位置、高对比度/键盘操作完善。界面不会用 0 或假数据代替不可用指标。
 
 ## 构建
 
@@ -31,6 +32,8 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 生成物为 `build\Release\WindowsMonitor.exe`。
+
+温度辅助进程使用 .NET Framework 4.8 自带的 `csc.exe` 编译；Windows 10/11 默认包含 .NET Framework 4.8。若找不到 `csc.exe`，主程序仍可构建，但温度功能不可用。LibreHardwareMonitorLib 0.9.4 和 HidSharp 2.1.0 已放在 `third_party/librehardwaremonitor/`，许可证一并附带。
 
 也可以用 w64devkit 的 GCC / Ninja 构建（当前开发环境用 GCC 16.2 验证）：
 
@@ -51,6 +54,8 @@ ctest --test-dir build --output-on-failure
 
 迷你条默认关闭。左键点击迷你条打开详情；右键打开菜单；按住拖动可移动位置。位置保存在 `HKCU\Software\WindowsMonitor`，不写文件、不需要管理员权限。
 
+温度监控默认关闭。右键托盘菜单勾选“温度监控”后，主程序会启动独立的 `WindowsMonitor.SensorHost.exe`。普通权限下可读取 GPU 温度；要读取 CPU 温度，请再选择“以管理员身份重启温度监控”并确认 UAC。辅助进程退出或主程序退出后管道关闭，辅助进程随之退出。温度会显示在详情弹窗和托盘悬停提示中。
+
 ## 资源实测
 
 当前构建机（i9-13900HX，32 逻辑核；Intel UHD + RTX 4060 Laptop）上的实测：
@@ -64,6 +69,15 @@ ctest --test-dir build --output-on-failure
 
 按 32 逻辑核折算，迷你条约 0.005% 整机 CPU，打开详情约 0.02%–0.04% 整机 CPU。迷你条或详情可见时 GPU 和每核采样启用；都关闭后采样停止，CPU 回落，但 Windows 堆/DLL 缓存会让工作集不会立刻降回托盘初始值。数值会随 Windows 版本、显卡驱动和系统主题变化；这是趋势参考，不是跨机器保证。
 
+可选温度模块的资源开销（普通权限，仅 GPU 温度，托盘常驻，10 秒）：
+
+| 进程 | 平均 CPU（单逻辑核归一化） | 工作集 | 私有字节 | 句柄 |
+|---|---:|---:|---:|---:|
+| WindowsMonitor | 约 0.16% | 约 22.4 MB | 约 3.3 MB | 330 |
+| WindowsMonitor.SensorHost | 约 1.25% | 约 50.7 MB | 约 32.7 MB | 244 |
+
+温度辅助进程是可选功能，未启用时没有上述额外开销；它的资源占用明显高于主程序。
+
 诊断工具（不是常驻程序）：
 
 ```powershell
@@ -72,22 +86,30 @@ ctest --test-dir build --output-on-failure
 
 它会等待约 1 秒后打印逻辑核数量、每核占用率和每个 GPU 适配器的占用/显存，用于验证 PDH/DXGI 是否在当前机器上可用。
 
+```powershell
+.\build\wm_temp_probe.exe
+```
+
+它会启动普通权限的 SensorHost，等待约 3.5 秒后打印温度读数；普通权限下通常只有 GPU 温度。
+
 ## 代码结构
 
 ```text
-src/core/      采样、快照、CPU/内存计算、每核/GPU PDH 采集
+src/core/      采样、快照、CPU/内存计算、每核/GPU PDH 采集、温度管道客户端
 src/app/       托盘、详情弹窗、迷你条、设置、单实例、开机启动、Win32 工具
+sensorhost/    C# 温度辅助进程源码
+third_party/   LibreHardwareMonitorLib / HidSharp 及其许可证
 tests/         核心计算和快照缓冲区测试
-tools/         诊断探针（wm_probe）
+tools/         诊断探针（wm_probe、wm_temp_probe）
 docs/design.md 架构、约束和后续阶段
 ```
 
 ## 设计说明
 
-- 默认普通用户权限，不安装驱动，不使用 WMI 轮询。
+- 主程序始终普通用户权限，不安装驱动，不使用 WMI 轮询。
 - 托盘常驻路径只做 1 Hz 的轻量采样，不在每次采样时格式化字符串或分配大量内存。
 - GPU 和每核 PDH 查询只在详情弹窗或迷你条可见时启用；两者都关闭后关闭查询，避免为未使用的功能付出开销。
 - 迷你条使用 `WS_EX_NOACTIVATE`，点击/拖动不抢当前窗口焦点；检测到全屏应用或演示模式时自动隐藏。
-- 温度计划使用独立的可选 `SensorHost.exe`，不让主程序提权。
+- 温度使用独立的可选 `SensorHost.exe`，不让主程序提权；它由 .NET Framework C# 编译，使用 LibreHardwareMonitorLib，普通权限可读取 GPU 温度，CPU 温度需要管理员权限（此时 LHM 可能加载其传感器驱动）。当前未使用 NativeAOT（本机没有 .NET SDK/MSVC 链接器）。
 
 详见 [docs/design.md](docs/design.md)。

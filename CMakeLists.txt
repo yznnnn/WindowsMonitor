@@ -21,6 +21,7 @@ add_library(wm_core STATIC
   src/core/details.cpp
   src/core/metrics.cpp
   src/core/sampler.cpp
+  src/core/temperature_client.cpp
 )
 target_include_directories(wm_core PUBLIC src)
 target_compile_definitions(wm_core PUBLIC
@@ -32,7 +33,7 @@ target_compile_definitions(wm_core PUBLIC
   _WIN32_WINNT=0x0A00
   PSAPI_VERSION=1
 )
-target_link_libraries(wm_core PUBLIC psapi pdh dxgi ole32)
+target_link_libraries(wm_core PUBLIC psapi pdh dxgi ole32 shell32)
 
 if(MSVC)
   target_compile_options(wm_core PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
@@ -93,4 +94,80 @@ if(WM_BUILD_PROBE)
   else()
     target_compile_options(wm_probe PRIVATE -Wall -Wextra -Wpedantic)
   endif()
+
+  add_executable(wm_temp_probe tools/probe_temperature.cpp)
+  target_link_libraries(wm_temp_probe PRIVATE wm_core)
+  if(MSVC)
+    target_compile_options(wm_temp_probe PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+  else()
+    target_compile_options(wm_temp_probe PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+endif()
+
+# Optional temperature helper. It is a small .NET Framework executable because
+# LibreHardwareMonitorLib exposes the sensor access needed for CPU/GPU
+# temperatures. The main application stays native and never loads these DLLs.
+set(WM_SENSORHOST_CSC "$ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+if(EXISTS "${WM_SENSORHOST_CSC}")
+  get_filename_component(WM_SENSORHOST_CSC_DIR "${WM_SENSORHOST_CSC}" DIRECTORY)
+  set(WM_SENSORHOST_BUILD_DIR "${CMAKE_BINARY_DIR}/sensorhost")
+  set(WM_SENSORHOST_EXE "${WM_SENSORHOST_BUILD_DIR}/WindowsMonitor.SensorHost.exe")
+  # csc.exe misparses forward-slash source paths, so pass native Windows paths.
+  file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}/sensorhost/SensorHost.cs" WM_SENSORHOST_SOURCE_NATIVE)
+  file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/LibreHardwareMonitorLib.dll" WM_SENSORHOST_LHM_NATIVE)
+  file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/HidSharp.dll" WM_SENSORHOST_HID_NATIVE)
+  file(TO_NATIVE_PATH "${WM_SENSORHOST_CSC_DIR}/System.Management.dll" WM_SENSORHOST_SM_NATIVE)
+  file(TO_NATIVE_PATH "${WM_SENSORHOST_EXE}" WM_SENSORHOST_EXE_NATIVE)
+  file(MAKE_DIRECTORY "${WM_SENSORHOST_BUILD_DIR}")
+  configure_file(
+    "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/LibreHardwareMonitorLib.dll"
+    "${WM_SENSORHOST_BUILD_DIR}/LibreHardwareMonitorLib.dll"
+    COPYONLY
+  )
+  configure_file(
+    "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/HidSharp.dll"
+    "${WM_SENSORHOST_BUILD_DIR}/HidSharp.dll"
+    COPYONLY
+  )
+  add_custom_command(
+    OUTPUT "${WM_SENSORHOST_EXE}"
+    COMMAND "${WM_SENSORHOST_CSC}"
+      /nologo /target:winexe /platform:x64 /optimize+
+      "/r:${WM_SENSORHOST_LHM_NATIVE}"
+      "/r:${WM_SENSORHOST_HID_NATIVE}"
+      "/r:${WM_SENSORHOST_SM_NATIVE}"
+      "/out:${WM_SENSORHOST_EXE_NATIVE}"
+      "${WM_SENSORHOST_SOURCE_NATIVE}"
+    DEPENDS
+      "${CMAKE_SOURCE_DIR}/sensorhost/SensorHost.cs"
+      "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/LibreHardwareMonitorLib.dll"
+      "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/HidSharp.dll"
+    COMMENT "Compiling WindowsMonitor.SensorHost"
+    VERBATIM
+  )
+  add_custom_target(sensorhost ALL DEPENDS "${WM_SENSORHOST_EXE}")
+  add_dependencies(WindowsMonitor sensorhost)
+  if(TARGET wm_temp_probe)
+    add_dependencies(wm_temp_probe sensorhost)
+  endif()
+  foreach(_target WindowsMonitor wm_temp_probe)
+    if(TARGET ${_target})
+      add_custom_command(
+        TARGET ${_target} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "${WM_SENSORHOST_EXE}"
+          "$<TARGET_FILE_DIR:${_target}>/WindowsMonitor.SensorHost.exe"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "${WM_SENSORHOST_BUILD_DIR}/LibreHardwareMonitorLib.dll"
+          "$<TARGET_FILE_DIR:${_target}>/LibreHardwareMonitorLib.dll"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "${WM_SENSORHOST_BUILD_DIR}/HidSharp.dll"
+          "$<TARGET_FILE_DIR:${_target}>/HidSharp.dll"
+        COMMENT "Copying SensorHost next to ${_target}"
+        VERBATIM
+      )
+    endif()
+  endforeach()
+else()
+  message(WARNING "C# compiler not found; WindowsMonitor.SensorHost will not be built")
 endif()

@@ -12,6 +12,7 @@ namespace wm {
 class Flyout;
 class MiniBar;
 class Sampler;
+class TemperatureClient;
 class TrayIcon;
 
 class App {
@@ -47,6 +48,9 @@ private:
     void SetPaused(bool paused);
     void SetMiniBarEnabled(bool enabled);
     void UpdateMiniBarAndDetails();
+    void SetTemperatureEnabled(bool enabled);
+    void RestartTemperature(bool elevate);
+    void RefreshTemperatureState();
     RECT GetTrayAnchor(bool& anchorValid) const;
     std::wstring MakeTooltip() const;
 
@@ -60,6 +64,7 @@ private:
     std::unique_ptr<TrayIcon> tray_;
     std::unique_ptr<Flyout> flyout_;
     std::unique_ptr<MiniBar> miniBar_;
+    std::unique_ptr<TemperatureClient> temperature_;
 
     ULONG_PTR gdiplusToken_ = 0;
     bool gdiplusStarted_ = false;
@@ -68,6 +73,7 @@ private:
     bool hasSnapshot_ = false;
     bool paused_ = false;
     bool miniBarEnabled_ = false;
+    bool temperatureEnabled_ = false;
     int lastIconBucket_ = -1;
 };
 

@@ -15,8 +15,8 @@
 | 物理内存 | `GlobalMemoryStatusEx` |
 | 提交内存 | `GetPerformanceInfo`（留作详情扩展） |
 | GPU | DXGI 枚举适配器 + PDH `GPU Engine` / `GPU Adapter Memory`，已实现 |
-| 温度（计划） | 独立可选的 `SensorHost.exe`，使用 LibreHardwareMonitor / NVML |
-| 打包 | 单 exe，后续加签名安装包 |
+| 温度 | 独立可选的 `SensorHost.exe`，.NET Framework C# + LibreHardwareMonitorLib 0.9.4，命名管道 IPC，已实现 |
+| 打包 | 主程序单 exe；可选温度功能附带 SensorHost 和第三方 DLL，后续加签名安装包 |
 
 严格来说 C++ 和 Rust 对这个程序的运行时效率没有可测差异。选择 C++ 是因为 Win32、PDH、COM 和托盘 API 可以直接使用，二进制没有额外运行时依赖。
 
@@ -35,9 +35,9 @@ WindowsMonitor.exe（普通用户权限，单进程）
    ├─ 自身 CPU / 私有字节 / GDI / USER 对象
    └─ 详情弹窗或迷你条可见时：每核 CPU、GPU（PDH）
 
-可选（后续）：
-SensorHost.exe（温度功能启用时才启动）
-└─ LibreHardwareMonitor / NVML → 命名管道 → 主程序
+可选（温度功能启用时才启动）：
+WindowsMonitor.SensorHost.exe（.NET Framework C#）
+└─ LibreHardwareMonitorLib → 命名管道 → 主程序
 ```
 
 主程序使用隐藏的顶层窗口而不是 `HWND_MESSAGE`，因为只有顶层窗口能接收 `TaskbarCreated` 等广播消息。该窗口永不显示。
@@ -49,15 +49,15 @@ SensorHost.exe（温度功能启用时才启动）
 - CPU 和自身 CPU 使用两次累计值求差；时间间隔使用实际经过时间，不假设正好 1 秒。
 - 睡眠、锁屏或用户暂停时停止采样；恢复后重新建立基准，丢弃第一次可能产生尖峰的样本。
 - 采样线程只把最新 `Snapshot` 写入一个小型互斥保护的最新值缓冲区；UI 读取快照，不直接调用采样 API。
-- 主程序只在托盘图标、tooltip、详情弹窗或迷你条实际需要时更新对应数据。GPU 和每核 CPU 的 PDH 查询在详情弹窗或迷你条可见时打开；两者都不可见后关闭查询。温度 provider 也必须遵守这个按需启动原则。
+- 主程序只在托盘图标、tooltip、详情弹窗或迷你条实际需要时更新对应数据。GPU 和每核 CPU 的 PDH 查询在详情弹窗或迷你条可见时打开；两者都不可见后关闭查询。温度辅助进程只在菜单启用温度监控后运行，关闭温度监控或退出主程序时停止。
 - 稳态不写磁盘；开机启动只改 HKCU 下的 Run 键。
 
 ## 托盘与详情弹窗
 
 - `Shell_NotifyIconW`，使用 `NOTIFYICON_VERSION_4` 事件。
 - 图标是一个动态 CPU 环形进度；每秒钟最多更新一次，四舍五入后的百分比不变时跳过图标重建。
-- 左键打开详情弹窗；右键打开菜单；悬停提示包含 CPU、内存和自身资源。
-- 详情弹窗第一次打开时才创建，隐藏时不绘制。当前显示 CPU 总占用、每核 CPU 柱状图、内存、GPU 适配器占用/显存、自身 CPU、私有字节和 GDI/USER 对象数量。
+- 左键打开详情弹窗；右键打开菜单；悬停提示包含 CPU、内存和自身资源，温度启用时追加 CPU/GPU 温度。
+- 详情弹窗第一次打开时才创建，隐藏时不绘制。当前显示 CPU 总占用、每核 CPU 柱状图、内存、GPU 适配器占用/显存、可选温度、自身 CPU、私有字节和 GDI/USER 对象数量。
 - 弹窗高度随内容动态变化；每核最多绘制前 64 个逻辑核；每核数据按处理器组和索引排序。
 - 弹窗位置根据托盘图标矩形计算，失败时退回鼠标位置，并限制在当前显示器工作区内。
 - 支持 Per-Monitor DPI Awareness V2；弹窗处理 `WM_DPICHANGED` 并重建圆角区域。
@@ -87,7 +87,7 @@ SensorHost.exe（温度功能启用时才启动）
 - 专用/共享显存按 LUID 累加到对应适配器；专用显存总量来自 DXGI。
 - 缺失计数器时显示“不可用”，不伪造 0%。
 - GPU 采集在详情弹窗或迷你条可见时才打开 PDH 查询和 DXGI 枚举；两者都关闭后释放。
-- 已知限制：目前不读取 GPU 温度；温度属于 M4 的可选模块。
+- 温度不通过 PDH 获取，而是由可选的 `WindowsMonitor.SensorHost.exe` 单独读取；未启用温度监控时显示“不可用”。
 
 ## 每核 CPU
 
@@ -96,15 +96,18 @@ SensorHost.exe（温度功能启用时才启动）
 - 某些空闲/停靠核心可能返回 `PDH_CSTATUS_INVALID_DATA`；此时该核心本次显示 0%，保持核心数量和位置稳定。
 - 只在详情弹窗或迷你条可见时采样。
 
-## 温度模块（后续）
+## 温度模块（可选，已实现）
 
-温度是唯一可能需要高权限的部分，必须与主程序隔离：
+温度是唯一可能需要高权限的部分，因此与主程序隔离：
 
-1. 默认不启用，首次启用时向用户说明需要安装传感器驱动并可能提权。
-2. `SensorHost.exe` 独立进程，主程序保持 `asInvoker`。
-3. 主程序通过仅当前用户可访问的命名管道读取温度；限制消息长度并校验数据。
-4. 温度读不到时显示 `—`，不使用 WMI 的 ACPI 热区数据冒充 CPU 核心温度。
-5. HWiNFO Shared Memory 可以作为可选兼容模式，但不作为默认依赖；免费版有 12 小时共享内存会话限制。
+1. 默认关闭。托盘右键菜单“温度监控”启动普通权限的 `WindowsMonitor.SensorHost.exe`；“以管理员身份重启温度监控”通过 `ShellExecuteEx` 的 `runas` 重新启动并请求 UAC。
+2. 主程序始终以普通权限运行，不加载 LibreHardwareMonitorLib，也不安装传感器驱动。
+3. 辅助进程是 .NET Framework 4.8 C# 程序，由 Windows 自带的 `csc.exe` 编译；当前没有使用 NativeAOT（本机缺少 .NET SDK / MSVC 链接器）。它引用已放入 `third_party/librehardwaremonitor/` 的 LibreHardwareMonitorLib 0.9.4（MPL-2.0）和 HidSharp 2.1.0（Apache-2.0）。
+4. 主程序创建每个进程唯一的命名管道 `\\.\pipe\WindowsMonitor.SensorHost.<pid>.<seq>`，使用 overlapped I/O 读取；辅助进程连接后以 UTF-8 文本每秒发送 `begin` / `info elevated` / `temp` / `end` 行。主程序只解析固定字段和数字，不向辅助进程发送命令。
+5. 辅助进程选择 CPU 的 `CPU Package`（回退 `Core Average` / `Core Max`）和 GPU 的 `GPU Core`（回退 `GPU Hot Spot`），不发送几十个核心传感器。
+6. 普通权限下通常只能拿到 GPU 温度；CPU 温度需要管理员权限。非管理员连接时详情弹窗显示“CPU 温度需要管理员权限”，不伪造 CPU 温度。
+7. 管道关闭后辅助进程退出；主程序退出、关闭温度监控或重新启动辅助进程时都会停止旧实例。辅助进程的资源占用单独记录在 README。
+8. 温度读不到时显示状态文本，不使用 WMI ACPI 热区冒充 CPU 核心温度；HWiNFO Shared Memory 和 NVML 直连尚未实现。
 
 ## 后续阶段
 
@@ -131,11 +134,13 @@ SensorHost.exe（温度功能启用时才启动）
 - 托盘菜单开关；左键详情、右键菜单；拖动移动
 - 注册表设置：`MiniBarEnabled`、`MiniBarX`、`MiniBarY`
 
-### M4：温度辅助进程
+### M4：温度辅助进程（已实现，非 NativeAOT）
 
 - 可选的 SensorHost
-- LibreHardwareMonitor / NVML
+- LibreHardwareMonitorLib 0.9.4（NVML 直连未实现）
 - 普通权限 UI + 受限制的 IPC
+- 普通权限 GPU 温度；管理员权限可读取 CPU 温度（当前环境未用管理员权限实测）
+- 托盘菜单开关、管理员重启；温度显示在详情弹窗和 tooltip
 
 ### M5：产品化
 

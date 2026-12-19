@@ -54,6 +54,13 @@ struct DetailsSample {
     std::vector<GpuAdapterSample> gpus;
 };
 
+struct TemperatureReading {
+    std::wstring category;  // "cpu" or "gpu"
+    std::wstring hardware;
+    std::wstring sensor;
+    double celsius = 0.0;
+};
+
 struct Snapshot {
     CpuSample cpu;
     MemorySample memory;
@@ -62,6 +69,11 @@ struct Snapshot {
     std::vector<GpuAdapterSample> gpus;
     bool detailsActive = false;
     bool detailsSampled = false;
+    bool temperatureEnabled = false;
+    bool temperatureConnected = false;
+    bool temperatureElevated = false;
+    std::wstring temperatureStatus;
+    std::vector<TemperatureReading> temperatures;
 };
 
 // Both functions return false when the input cannot produce a meaningful rate.

@@ -13,5 +13,7 @@ struct MiniBarSettings {
 MiniBarSettings LoadMiniBarSettings();
 void SaveMiniBarEnabled(bool enabled);
 void SaveMiniBarPosition(int x, int y);
+bool LoadTemperatureEnabled();
+void SaveTemperatureEnabled(bool enabled);
 
 }  // namespace wm

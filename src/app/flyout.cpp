@@ -139,6 +139,26 @@ int CoreGridHeight(std::size_t coreCount) {
     return rows == 0 ? 0 : rows * kCoreBarHeight + (rows - 1) * kCoreBarGap;
 }
 
+constexpr int kTemperatureLineHeight = 20;
+
+bool HasCpuTemperature(const Snapshot& snapshot) {
+    for (const TemperatureReading& reading : snapshot.temperatures) {
+        if (reading.category == L"cpu") {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::size_t VisibleTemperatureLines(const Snapshot& snapshot) {
+    return std::min<std::size_t>(snapshot.temperatures.size(), 4);
+}
+
+bool ShowTemperatureAdminNote(const Snapshot& snapshot) {
+    return snapshot.temperatureConnected && !snapshot.temperatureElevated &&
+           !HasCpuTemperature(snapshot);
+}
+
 }  // namespace
 
 Flyout::Flyout(HINSTANCE instance) : instance_(instance) {}
@@ -195,6 +215,19 @@ int Flyout::ComputeLogicalHeight(const Snapshot& snapshot) const {
         height += 22;
     } else {
         height += static_cast<int>(snapshot.gpus.size()) * kGpuBlockHeight;
+    }
+
+    if (snapshot.temperatureEnabled) {
+        height += 20;  // temperature section label
+        if (snapshot.temperatures.empty()) {
+            height += kTemperatureLineHeight;
+        } else {
+            height += static_cast<int>(VisibleTemperatureLines(snapshot)) * kTemperatureLineHeight;
+        }
+        if (ShowTemperatureAdminNote(snapshot)) {
+            height += kTemperatureLineHeight;
+        }
+        height += 8;
     }
 
     height += 6 + 12 + 20 + 20 + 22 + 8;  // separator, self, GDI, footer, bottom margin
@@ -564,6 +597,36 @@ void Flyout::Paint(HDC dc) {
             DrawLeft(graphics, memory, footerFont, faintBrush, margin, px(y + 27));
             y += kGpuBlockHeight;
         }
+    }
+
+    if (snapshot_.temperatureEnabled) {
+        DrawLeft(graphics, L"温度", sectionFont, mutedBrush, margin, px(y));
+        y += 20;
+        if (snapshot_.temperatures.empty()) {
+            const std::wstring status =
+                snapshot_.temperatureStatus.empty() ? L"等待温度辅助进程…" : snapshot_.temperatureStatus;
+            DrawLeftEllipsis(graphics, status, smallFont, faintBrush, margin, px(y), innerWidth,
+                             px(kTemperatureLineHeight));
+            y += kTemperatureLineHeight;
+        } else {
+            const std::size_t shown = VisibleTemperatureLines(snapshot_);
+            for (std::size_t i = 0; i < shown; ++i) {
+                const TemperatureReading& reading = snapshot_.temperatures[i];
+                const std::wstring label = reading.hardware + L" · " + reading.sensor;
+                wchar_t value[32]{};
+                StringCchPrintfW(value, _countof(value), L"%.0f°C", reading.celsius);
+                DrawLeftEllipsis(graphics, label, smallFont, mutedBrush, margin, px(y),
+                                 innerWidth - px(54), px(kTemperatureLineHeight));
+                DrawRight(graphics, value, smallFont, textBrush, right, px(y - 1),
+                          px(kTemperatureLineHeight));
+                y += kTemperatureLineHeight;
+            }
+        }
+        if (ShowTemperatureAdminNote(snapshot_)) {
+            DrawLeft(graphics, L"CPU 温度需要管理员权限", footerFont, faintBrush, margin, px(y));
+            y += kTemperatureLineHeight;
+        }
+        y += 8;
     }
 
     // Footer.

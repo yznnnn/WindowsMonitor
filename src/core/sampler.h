@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/details.h"
 #include "core/metrics.h"
 #include "core/latest_value.h"
 
@@ -26,6 +27,7 @@ public:
 
     void SetUserPaused(bool paused);
     void SetSessionSuspended(bool suspended);
+    void SetDetailsActive(bool active);
 
     Snapshot Latest() const;
 
@@ -37,6 +39,7 @@ private:
         std::uint64_t previousSelfKernel = 0;
         std::uint64_t previousSelfUser = 0;
         std::uint64_t previousQpc = 0;
+        bool detailsSampled = false;
     };
 
     void Run();
@@ -46,10 +49,13 @@ private:
     HWND notifyWindow_ = nullptr;
     UINT snapshotMessage_ = kSnapshotMessage;
     HANDLE stopEvent_ = nullptr;
+    HANDLE wakeEvent_ = nullptr;
     std::thread thread_;
     std::atomic_bool stopRequested_{false};
     std::atomic_bool userPaused_{false};
     std::atomic_bool sessionSuspended_{false};
+    std::atomic_bool detailsActive_{false};
+    DetailsCollector details_;
     mutable LatestValue<Snapshot> buffer_;
 };
 

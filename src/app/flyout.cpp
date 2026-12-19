@@ -8,17 +8,33 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <string>
 
 namespace wm {
 namespace {
 
 constexpr int kLogicalWidth = 360;
-constexpr int kLogicalHeight = 236;
+constexpr int kCoreColumns = 16;
+constexpr int kMaxVisibleCores = 64;
+constexpr int kCoreBarHeight = 22;
+constexpr int kCoreBarGap = 4;
+constexpr int kCoreSectionAfterLabel = 20;
+constexpr int kGpuBlockHeight = 48;
 
 Gdiplus::Color Rgb(int r, int g, int b, int a = 255) {
     return Gdiplus::Color(static_cast<BYTE>(a), static_cast<BYTE>(r), static_cast<BYTE>(g),
                           static_cast<BYTE>(b));
+}
+
+Gdiplus::Color CpuAccent(double percent) {
+    if (percent >= 85.0) {
+        return Rgb(238, 95, 95);
+    }
+    if (percent >= 60.0) {
+        return Rgb(245, 180, 60);
+    }
+    return Rgb(75, 200, 120);
 }
 
 void AddRoundedRectangle(Gdiplus::GraphicsPath& path, float x, float y, float width,
@@ -59,9 +75,43 @@ void DrawBar(Gdiplus::Graphics& graphics, float x, float y, float width, float h
     graphics.FillPath(&foregroundBrush, &foreground);
 }
 
+void DrawVerticalBar(Gdiplus::Graphics& graphics, float x, float y, float width, float height,
+                     double fraction, const Gdiplus::Color& color) {
+    const float radius = std::min(width / 2.0f, 3.0f * height / 22.0f);
+    Gdiplus::GraphicsPath background;
+    AddRoundedRectangle(background, x, y, width, height, radius);
+    Gdiplus::SolidBrush backgroundBrush(Rgb(55, 59, 68));
+    graphics.FillPath(&backgroundBrush, &background);
+
+    const double clamped = std::clamp(fraction, 0.0, 1.0);
+    if (clamped <= 0.0) {
+        return;
+    }
+    float fillHeight = static_cast<float>(height * clamped);
+    if (fillHeight < 1.0f) {
+        fillHeight = 1.0f;
+    }
+    Gdiplus::GraphicsPath foreground;
+    AddRoundedRectangle(foreground, x, y + height - fillHeight, width, fillHeight,
+                        std::min(radius, fillHeight / 2.0f));
+    Gdiplus::SolidBrush foregroundBrush(color);
+    graphics.FillPath(&foregroundBrush, &foreground);
+}
+
 void DrawLeft(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::Font& font,
               Gdiplus::Brush& brush, float x, float y) {
     graphics.DrawString(text.c_str(), -1, &font, Gdiplus::PointF(x, y), &brush);
+}
+
+void DrawLeftEllipsis(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::Font& font,
+                      Gdiplus::Brush& brush, float x, float y, float width, float height) {
+    Gdiplus::StringFormat format;
+    format.SetAlignment(Gdiplus::StringAlignmentNear);
+    format.SetLineAlignment(Gdiplus::StringAlignmentNear);
+    format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    const Gdiplus::RectF layout(x, y, width, height);
+    graphics.DrawString(text.c_str(), -1, &font, layout, &format, &brush);
 }
 
 void DrawRight(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::Font& font,
@@ -73,6 +123,20 @@ void DrawRight(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::F
     format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
     const Gdiplus::RectF layout(0.0f, y, right, height);
     graphics.DrawString(text.c_str(), -1, &font, layout, &format, &brush);
+}
+
+std::size_t VisibleCoreCount(std::size_t count) {
+    return std::min<std::size_t>(count, kMaxVisibleCores);
+}
+
+int CoreRows(std::size_t coreCount) {
+    const std::size_t visible = VisibleCoreCount(coreCount);
+    return visible == 0 ? 0 : static_cast<int>((visible + kCoreColumns - 1) / kCoreColumns);
+}
+
+int CoreGridHeight(std::size_t coreCount) {
+    const int rows = CoreRows(coreCount);
+    return rows == 0 ? 0 : rows * kCoreBarHeight + (rows - 1) * kCoreBarGap;
 }
 
 }  // namespace
@@ -115,22 +179,69 @@ bool Flyout::IsVisible() const {
     return window_ != nullptr && IsWindowVisible(window_) != FALSE;
 }
 
+int Flyout::ComputeLogicalHeight(const Snapshot& snapshot) const {
+    int height = 100;  // title, CPU summary and bar
+
+    height += kCoreSectionAfterLabel;
+    if (VisibleCoreCount(snapshot.cores.size()) == 0) {
+        height += 22;
+    } else {
+        height += CoreGridHeight(snapshot.cores.size()) + 10;
+    }
+
+    height += 48;  // memory summary and bar
+    height += 20;  // GPU section label
+    if (snapshot.gpus.empty()) {
+        height += 22;
+    } else {
+        height += static_cast<int>(snapshot.gpus.size()) * kGpuBlockHeight;
+    }
+
+    height += 6 + 12 + 20 + 20 + 22 + 8;  // separator, self, GDI, footer, bottom margin
+    return height;
+}
+
+void Flyout::ApplyLayout(bool reposition) {
+    if (window_ == nullptr) {
+        return;
+    }
+
+    const int logicalHeight = ComputeLogicalHeight(snapshot_);
+    const int width = ScaleForDpi(kLogicalWidth, dpi_);
+    const int height = ScaleForDpi(logicalHeight, dpi_);
+
+    RECT current{};
+    GetWindowRect(window_, &current);
+    if (current.right - current.left == width && current.bottom - current.top == height) {
+        return;
+    }
+
+    SetWindowPos(window_, nullptr, 0, 0, width, height,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    UpdateRegion();
+    if (reposition && IsWindowVisible(window_)) {
+        PositionForAnchor(anchor_, anchorValid_);
+    }
+}
+
 void Flyout::Show(const Snapshot& snapshot, bool paused, const RECT& anchor, bool anchorValid) {
     if (!EnsureCreated()) {
         return;
     }
     snapshot_ = snapshot;
     paused_ = paused;
+    anchor_ = anchor;
+    anchorValid_ = anchorValid;
 
     dpi_ = GetWindowDpi(window_);
-    ResizeForDpi(dpi_);
-    PositionForAnchor(anchor, anchorValid);
+    ApplyLayout(false);
+    PositionForAnchor(anchor_, anchorValid_);
 
     const UINT actualDpi = GetWindowDpi(window_);
     if (actualDpi != dpi_) {
         dpi_ = actualDpi;
-        ResizeForDpi(dpi_);
-        PositionForAnchor(anchor, anchorValid);
+        ApplyLayout(false);
+        PositionForAnchor(anchor_, anchorValid_);
     }
 
     ShowWindow(window_, SW_SHOWNORMAL);
@@ -147,20 +258,13 @@ void Flyout::Hide() {
 void Flyout::Update(const Snapshot& snapshot, bool paused) {
     snapshot_ = snapshot;
     paused_ = paused;
-    if (window_ != nullptr && IsWindowVisible(window_)) {
-        InvalidateRect(window_, nullptr, FALSE);
+    if (window_ != nullptr) {
+        const bool visible = IsWindowVisible(window_) != FALSE;
+        ApplyLayout(visible);
+        if (visible) {
+            InvalidateRect(window_, nullptr, FALSE);
+        }
     }
-}
-
-void Flyout::ResizeForDpi(UINT dpi) {
-    if (window_ == nullptr) {
-        return;
-    }
-    const int width = ScaleForDpi(kLogicalWidth, dpi);
-    const int height = ScaleForDpi(kLogicalHeight, dpi);
-    SetWindowPos(window_, nullptr, 0, 0, width, height,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    UpdateRegion();
 }
 
 void Flyout::PositionForAnchor(const RECT& anchor, bool anchorValid) {
@@ -275,16 +379,11 @@ LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             InvalidateRect(window_, nullptr, FALSE);
             return 0;
 
-        case WM_DPICHANGED: {
+        case WM_DPICHANGED:
             dpi_ = HIWORD(wParam);
-            const int width = ScaleForDpi(kLogicalWidth, dpi_);
-            const int height = ScaleForDpi(kLogicalHeight, dpi_);
-            SetWindowPos(window_, nullptr, 0, 0, width, height,
-                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-            UpdateRegion();
+            ApplyLayout(true);
             InvalidateRect(window_, nullptr, FALSE);
             return 0;
-        }
 
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
@@ -328,13 +427,14 @@ void Flyout::Paint(HDC dc) {
     graphics.Clear(Rgb(28, 30, 35));
 
     const float scale = static_cast<float>(dpi_) / 96.0f;
-    auto px = [scale](float value) { return value * scale; };
+    auto px = [scale](double value) { return static_cast<float>(value * scale); };
 
     const Gdiplus::Color textColor = Rgb(238, 240, 244);
     const Gdiplus::Color mutedColor = Rgb(156, 162, 172);
     const Gdiplus::Color faintColor = Rgb(112, 118, 128);
     const Gdiplus::Color accentCpu = Rgb(75, 200, 120);
     const Gdiplus::Color accentMemory = Rgb(104, 170, 255);
+    const Gdiplus::Color accentGpu = Rgb(160, 130, 255);
 
     const wchar_t* familyName = L"Microsoft YaHei UI";
     Gdiplus::FontFamily probe(familyName);
@@ -346,6 +446,8 @@ void Flyout::Paint(HDC dc) {
     Gdiplus::Font titleFont(&fontFamily, px(14), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
     Gdiplus::Font bodyFont(&fontFamily, px(12.5f), Gdiplus::FontStyleRegular,
                            Gdiplus::UnitPixel);
+    Gdiplus::Font sectionFont(&fontFamily, px(11.5f), Gdiplus::FontStyleRegular,
+                              Gdiplus::UnitPixel);
     Gdiplus::Font valueFont(&fontFamily, px(20), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
     Gdiplus::Font memoryValueFont(&fontFamily, px(14), Gdiplus::FontStyleBold,
                                   Gdiplus::UnitPixel);
@@ -365,7 +467,7 @@ void Flyout::Paint(HDC dc) {
     DrawLeft(graphics, L"WindowsMonitor", titleFont, textBrush, margin, px(12));
     DrawRight(graphics, L"1 Hz", smallFont, faintBrush, right, px(16), px(20));
 
-    // CPU
+    // CPU summary.
     DrawLeft(graphics, L"CPU", bodyFont, mutedBrush, margin, px(48));
     std::wstring cpuValue = L"采样中…";
     double cpuFraction = 0.0;
@@ -376,10 +478,46 @@ void Flyout::Paint(HDC dc) {
         cpuFraction = snapshot_.cpu.percent / 100.0;
     }
     DrawRight(graphics, cpuValue, valueFont, textBrush, right, px(41), px(34));
-    DrawBar(graphics, margin, px(77), innerWidth, px(8), cpuFraction, accentCpu);
+    DrawBar(graphics, margin, px(77), innerWidth, px(8), cpuFraction,
+            snapshot_.cpu.valid ? CpuAccent(snapshot_.cpu.percent) : accentCpu);
 
-    // Memory
-    DrawLeft(graphics, L"内存", bodyFont, mutedBrush, margin, px(101));
+    int y = 100;
+
+    // Per-core CPU bars. This section only has data while the flyout is visible.
+    DrawLeft(graphics, L"每核 CPU", sectionFont, mutedBrush, margin, px(y));
+    if (!snapshot_.cores.empty()) {
+        wchar_t countText[48]{};
+        StringCchPrintfW(countText, _countof(countText), L"%zu 逻辑核", snapshot_.cores.size());
+        DrawRight(graphics, countText, footerFont, faintBrush, right, px(y + 1), px(20));
+    }
+    y += kCoreSectionAfterLabel;
+
+    const std::size_t coreCount = VisibleCoreCount(snapshot_.cores.size());
+    if (coreCount == 0) {
+        DrawLeft(graphics, snapshot_.detailsSampled ? L"不可用" : L"采样中…", smallFont,
+                 faintBrush, margin, px(y));
+        y += 22;
+    } else {
+        const int columns = std::min<int>(kCoreColumns, static_cast<int>(coreCount));
+        const float gap = px(3);
+        const float cellWidth =
+            std::min(px(18), (innerWidth - gap * static_cast<float>(columns - 1)) /
+                                 static_cast<float>(columns));
+        const float barHeight = px(kCoreBarHeight);
+        const float rowGap = px(kCoreBarGap);
+        for (std::size_t i = 0; i < coreCount; ++i) {
+            const int row = static_cast<int>(i) / kCoreColumns;
+            const int column = static_cast<int>(i) % kCoreColumns;
+            const float x = margin + static_cast<float>(column) * (cellWidth + gap);
+            const float barY = px(y) + static_cast<float>(row) * (barHeight + rowGap);
+            DrawVerticalBar(graphics, x, barY, cellWidth, barHeight,
+                            snapshot_.cores[i] / 100.0, CpuAccent(snapshot_.cores[i]));
+        }
+        y += CoreGridHeight(snapshot_.cores.size()) + 10;
+    }
+
+    // Physical memory summary.
+    DrawLeft(graphics, L"内存", bodyFont, mutedBrush, margin, px(y));
     std::wstring memoryValue = L"采样中…";
     double memoryFraction = 0.0;
     if (snapshot_.memory.valid) {
@@ -390,13 +528,50 @@ void Flyout::Paint(HDC dc) {
             ComputeMemoryUsagePercent(snapshot_.memory.totalBytes, snapshot_.memory.availableBytes) /
             100.0;
     }
-    DrawRight(graphics, memoryValue, memoryValueFont, textBrush, right, px(97), px(28));
-    DrawBar(graphics, margin, px(129), innerWidth, px(8), memoryFraction, accentMemory);
+    DrawRight(graphics, memoryValue, memoryValueFont, textBrush, right, px(y - 4), px(28));
+    DrawBar(graphics, margin, px(y + 28), innerWidth, px(8), memoryFraction, accentMemory);
+    y += 48;
 
+    // GPU adapters. The adapter list comes from DXGI; values come from PDH.
+    DrawLeft(graphics, L"GPU", sectionFont, mutedBrush, margin, px(y));
+    y += 20;
+    if (snapshot_.gpus.empty()) {
+        DrawLeft(graphics, snapshot_.detailsSampled ? L"不可用" : L"采样中…", smallFont,
+                 faintBrush, margin, px(y));
+        y += 22;
+    } else {
+        for (const GpuAdapterSample& gpu : snapshot_.gpus) {
+            std::wstring utilization = L"—";
+            if (gpu.utilizationValid) {
+                wchar_t buffer[32]{};
+                StringCchPrintfW(buffer, _countof(buffer), L"%.0f%%", gpu.utilizationPercent);
+                utilization = buffer;
+            }
+            DrawLeftEllipsis(graphics, gpu.name, smallFont, mutedBrush, margin, px(y),
+                             innerWidth - px(56), px(20));
+            DrawRight(graphics, utilization, smallFont, textBrush, right, px(y - 1), px(20));
+            DrawBar(graphics, margin, px(y + 17), innerWidth, px(6),
+                    gpu.utilizationValid ? gpu.utilizationPercent / 100.0 : 0.0, accentGpu);
+
+            std::wstring memory = L"显存不可用";
+            if (gpu.memoryValid) {
+                memory = L"显存 " + FormatBytes(gpu.dedicatedUsageBytes);
+                if (gpu.dedicatedVideoMemoryBytes > 0) {
+                    memory += L" / " + FormatBytes(gpu.dedicatedVideoMemoryBytes);
+                }
+                memory += L"  ·  共享 " + FormatBytes(gpu.sharedUsageBytes);
+            }
+            DrawLeft(graphics, memory, footerFont, faintBrush, margin, px(y + 27));
+            y += kGpuBlockHeight;
+        }
+    }
+
+    // Footer.
+    y += 6;
     Gdiplus::Pen separator(Rgb(58, 61, 70), std::max(1.0f, scale));
-    graphics.DrawLine(&separator, margin, px(151), right, px(151));
+    graphics.DrawLine(&separator, margin, px(y), right, px(y));
+    y += 12;
 
-    // Self-monitoring footer.
     std::wstring selfLine = L"自身占用：采样中…";
     if (snapshot_.self.valid) {
         wchar_t buffer[160]{};
@@ -405,15 +580,17 @@ void Flyout::Paint(HDC dc) {
                          snapshot_.self.cpuPercent, privateMemory.c_str());
         selfLine = buffer;
     }
-    DrawLeft(graphics, selfLine, smallFont, mutedBrush, margin, px(163));
+    DrawLeft(graphics, selfLine, smallFont, mutedBrush, margin, px(y));
+    y += 20;
 
     wchar_t resources[96]{};
     StringCchPrintfW(resources, _countof(resources), L"GDI %u  ·  USER %u",
                      snapshot_.self.gdiObjects, snapshot_.self.userObjects);
-    DrawLeft(graphics, resources, footerFont, faintBrush, margin, px(184));
+    DrawLeft(graphics, resources, footerFont, faintBrush, margin, px(y));
+    y += 20;
 
     DrawLeft(graphics, paused_ ? L"已暂停 · 右键托盘图标恢复" : L"每秒刷新 · 点击托盘图标关闭",
-             footerFont, faintBrush, margin, px(212));
+             footerFont, faintBrush, margin, px(y));
 
     Gdiplus::Graphics target(dc);
     target.DrawImage(&bitmap, 0, 0);

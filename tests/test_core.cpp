@@ -1,5 +1,6 @@
 #include "core/metrics.h"
 #include "core/latest_value.h"
+#include "core/details.h"
 
 #include <atomic>
 #include <cmath>
@@ -94,12 +95,31 @@ void TestLatestValue() {
     Expect(lastSeen == kLast, "latest-value reader should eventually observe the final value");
 }
 
+void TestGpuLuidParsing() {
+    std::uint32_t high = 123;
+    std::uint32_t low = 456;
+    Expect(wm::ParseGpuLuid(
+               L"pid_1234_luid_0x00000000_0x00010FDA_phys_0_eng_0_engtype_3D", high, low),
+           "GPU engine instance LUID should parse");
+    Expect(high == 0 && low == 0x00010FDA, "GPU engine LUID should preserve the low part");
+
+    Expect(wm::ParseGpuLuid(L"luid_0x00000000_0x0001131f_phys_0", high, low),
+           "GPU adapter memory instance LUID should parse");
+    Expect(high == 0 && low == 0x0001131F, "GPU adapter memory LUID should parse lowercase hex");
+
+    Expect(!wm::ParseGpuLuid(L"pid_1_no_luid_here", high, low),
+           "instance without a LUID should be rejected");
+    Expect(!wm::ParseGpuLuid(L"luid_0x1234", high, low),
+           "truncated LUID should be rejected");
+}
+
 }  // namespace
 
 int main() {
     TestCpuUsage();
     TestMemoryUsage();
     TestLatestValue();
+    TestGpuLuidParsing();
 
     if (failures == 0) {
         std::puts("All core tests passed.");

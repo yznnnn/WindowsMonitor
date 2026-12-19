@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace wm {
 
@@ -34,10 +36,32 @@ struct SelfSample {
     std::uint32_t userObjects = 0;
 };
 
+struct GpuAdapterSample {
+    bool utilizationValid = false;
+    bool memoryValid = false;
+    std::wstring name;
+    std::uint32_t luidHigh = 0;
+    std::uint32_t luidLow = 0;
+    double utilizationPercent = 0.0;
+    std::uint64_t dedicatedUsageBytes = 0;
+    std::uint64_t sharedUsageBytes = 0;
+    std::uint64_t dedicatedVideoMemoryBytes = 0;
+};
+
+struct DetailsSample {
+    bool sampled = false;
+    std::vector<double> cores;
+    std::vector<GpuAdapterSample> gpus;
+};
+
 struct Snapshot {
     CpuSample cpu;
     MemorySample memory;
     SelfSample self;
+    std::vector<double> cores;
+    std::vector<GpuAdapterSample> gpus;
+    bool detailsActive = false;
+    bool detailsSampled = false;
 };
 
 // Both functions return false when the input cannot produce a meaningful rate.

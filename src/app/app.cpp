@@ -249,6 +249,11 @@ void App::OnSnapshot() {
     UpdateTray(false);
     if (flyout_ && flyout_->IsVisible()) {
         flyout_->Update(latest_, paused_);
+        if (sampler_) {
+            sampler_->SetDetailsActive(true);
+        }
+    } else if (sampler_) {
+        sampler_->SetDetailsActive(false);
     }
 }
 
@@ -354,6 +359,9 @@ void App::ShowFlyout() {
     bool anchorValid = false;
     const RECT anchor = GetTrayAnchor(anchorValid);
     flyout_->Show(latest_, paused_, anchor, anchorValid);
+    if (sampler_) {
+        sampler_->SetDetailsActive(true);
+    }
 }
 
 void App::ShowContextMenu() {

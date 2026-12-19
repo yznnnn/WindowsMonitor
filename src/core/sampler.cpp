@@ -30,6 +30,7 @@ double QpcFrequency() {
 Sampler::Sampler(HWND notifyWindow, UINT snapshotMessage)
     : notifyWindow_(notifyWindow), snapshotMessage_(snapshotMessage) {
     stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    wakeEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 }
 
 Sampler::~Sampler() {
@@ -37,6 +38,10 @@ Sampler::~Sampler() {
     if (stopEvent_ != nullptr) {
         CloseHandle(stopEvent_);
         stopEvent_ = nullptr;
+    }
+    if (wakeEvent_ != nullptr) {
+        CloseHandle(wakeEvent_);
+        wakeEvent_ = nullptr;
     }
 }
 
@@ -66,6 +71,13 @@ void Sampler::SetSessionSuspended(bool suspended) {
     sessionSuspended_.store(suspended, std::memory_order_release);
 }
 
+void Sampler::SetDetailsActive(bool active) {
+    const bool previous = detailsActive_.exchange(active, std::memory_order_acq_rel);
+    if (previous != active && wakeEvent_ != nullptr) {
+        SetEvent(wakeEvent_);
+    }
+}
+
 bool Sampler::IsActive() const {
     return !userPaused_.load(std::memory_order_acquire) &&
            !sessionSuspended_.load(std::memory_order_acquire) &&
@@ -85,6 +97,8 @@ void Sampler::Run() {
     while (!stopRequested_.load(std::memory_order_acquire)) {
         if (!IsActive()) {
             needReset = true;
+            state.detailsSampled = false;
+            details_.Sample(false);
             if (stopEvent_ != nullptr) {
                 WaitForSingleObject(stopEvent_, 250);
             } else {
@@ -109,17 +123,31 @@ void Sampler::Run() {
         due.QuadPart = -10000000LL;  // 1 second, relative
         SetWaitableTimerEx(timer, &due, 1000, nullptr, nullptr, nullptr, 50);
 
-        HANDLE handles[2] = {timer, stopEvent_};
-        const DWORD count = stopEvent_ != nullptr ? 2 : 1;
-        const DWORD result = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
-        if (result == WAIT_OBJECT_0 + 1 || stopRequested_.load(std::memory_order_acquire)) {
-            break;
+        HANDLE waitHandles[3];
+        DWORD waitCount = 0;
+        waitHandles[waitCount++] = timer;
+        if (stopEvent_ != nullptr) {
+            waitHandles[waitCount++] = stopEvent_;
+        }
+        if (wakeEvent_ != nullptr) {
+            waitHandles[waitCount++] = wakeEvent_;
+        }
+        const DWORD result = WaitForMultipleObjects(waitCount, waitHandles, FALSE, INFINITE);
+        if (result >= WAIT_OBJECT_0 && result < WAIT_OBJECT_0 + waitCount) {
+            const HANDLE signaled = waitHandles[result - WAIT_OBJECT_0];
+            if (signaled == stopEvent_ || stopRequested_.load(std::memory_order_acquire)) {
+                break;
+            }
+        } else if (result == WAIT_FAILED) {
+            Sleep(1000);
         }
     }
 
     if (timer != nullptr) {
         CloseHandle(timer);
     }
+    // Close the PDH query and uninitialize COM on the thread that opened it.
+    details_.Sample(false);
 }
 
 Snapshot Sampler::TakeSample(State& state, bool resetBaselines) {
@@ -204,6 +232,22 @@ Snapshot Sampler::TakeSample(State& state, bool resetBaselines) {
     }
     snapshot.self.gdiObjects = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     snapshot.self.userObjects = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+
+    const bool detailsActive = detailsActive_.load(std::memory_order_acquire);
+    snapshot.detailsActive = detailsActive;
+    if (detailsActive) {
+        DetailsSample details = details_.Sample(true);
+        if (details.sampled) {
+            snapshot.cores = std::move(details.cores);
+            snapshot.gpus = std::move(details.gpus);
+            state.detailsSampled = true;
+        }
+        snapshot.detailsSampled = state.detailsSampled;
+    } else {
+        details_.Sample(false);
+        state.detailsSampled = false;
+        snapshot.detailsSampled = false;
+    }
 
     return snapshot;
 }

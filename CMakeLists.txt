@@ -18,6 +18,7 @@ if(NOT WIN32)
 endif()
 
 add_library(wm_core STATIC
+  src/core/details.cpp
   src/core/metrics.cpp
   src/core/sampler.cpp
 )
@@ -31,7 +32,7 @@ target_compile_definitions(wm_core PUBLIC
   _WIN32_WINNT=0x0A00
   PSAPI_VERSION=1
 )
-target_link_libraries(wm_core PUBLIC psapi)
+target_link_libraries(wm_core PUBLIC psapi pdh dxgi ole32)
 
 if(MSVC)
   target_compile_options(wm_core PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
@@ -79,4 +80,15 @@ if(BUILD_TESTING)
     target_compile_options(wm_tests PRIVATE -Wall -Wextra -Wpedantic)
   endif()
   add_test(NAME wm_tests COMMAND wm_tests)
+endif()
+
+option(WM_BUILD_PROBE "Build the console diagnostics probe" ON)
+if(WM_BUILD_PROBE)
+  add_executable(wm_probe tools/probe_details.cpp)
+  target_link_libraries(wm_probe PRIVATE wm_core)
+  if(MSVC)
+    target_compile_options(wm_probe PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+  else()
+    target_compile_options(wm_probe PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
 endif()

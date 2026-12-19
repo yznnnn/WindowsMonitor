@@ -28,7 +28,8 @@ private:
 
     void Paint(HDC dc);
     void UpdateRegion();
-    void ResizeForDpi(UINT dpi);
+    void ApplyLayout(bool reposition);
+    int ComputeLogicalHeight(const Snapshot& snapshot) const;
     void PositionForAnchor(const RECT& anchor, bool anchorValid);
 
     HINSTANCE instance_ = nullptr;
@@ -36,6 +37,8 @@ private:
     UINT dpi_ = 96;
     Snapshot snapshot_{};
     bool paused_ = false;
+    RECT anchor_{};
+    bool anchorValid_ = false;
 };
 
 }  // namespace wm

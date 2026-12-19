@@ -1,0 +1,422 @@
+#include "app/flyout.h"
+
+#include "app/win32_utils.h"
+
+#include <objidl.h>
+#include <gdiplus.h>
+#include <strsafe.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+namespace wm {
+namespace {
+
+constexpr int kLogicalWidth = 360;
+constexpr int kLogicalHeight = 236;
+
+Gdiplus::Color Rgb(int r, int g, int b, int a = 255) {
+    return Gdiplus::Color(static_cast<BYTE>(a), static_cast<BYTE>(r), static_cast<BYTE>(g),
+                          static_cast<BYTE>(b));
+}
+
+void AddRoundedRectangle(Gdiplus::GraphicsPath& path, float x, float y, float width,
+                         float height, float radius) {
+    radius = std::min(radius, std::min(width, height) / 2.0f);
+    const float diameter = radius * 2.0f;
+    if (diameter <= 0.01f) {
+        path.AddRectangle(Gdiplus::RectF(x, y, width, height));
+        return;
+    }
+    path.AddArc(x, y, diameter, diameter, 180.0f, 90.0f);
+    path.AddArc(x + width - diameter, y, diameter, diameter, 270.0f, 90.0f);
+    path.AddArc(x + width - diameter, y + height - diameter, diameter, diameter, 0.0f, 90.0f);
+    path.AddArc(x, y + height - diameter, diameter, diameter, 90.0f, 90.0f);
+    path.CloseFigure();
+}
+
+void DrawBar(Gdiplus::Graphics& graphics, float x, float y, float width, float height,
+             double fraction, const Gdiplus::Color& color) {
+    const float radius = height / 2.0f;
+    Gdiplus::GraphicsPath background;
+    AddRoundedRectangle(background, x, y, width, height, radius);
+    Gdiplus::SolidBrush backgroundBrush(Rgb(55, 59, 68));
+    graphics.FillPath(&backgroundBrush, &background);
+
+    const double clamped = std::clamp(fraction, 0.0, 1.0);
+    if (clamped <= 0.0) {
+        return;
+    }
+
+    float fillWidth = static_cast<float>(width * clamped);
+    if (fillWidth < height) {
+        fillWidth = height;
+    }
+    Gdiplus::GraphicsPath foreground;
+    AddRoundedRectangle(foreground, x, y, fillWidth, height, radius);
+    Gdiplus::SolidBrush foregroundBrush(color);
+    graphics.FillPath(&foregroundBrush, &foreground);
+}
+
+void DrawLeft(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::Font& font,
+              Gdiplus::Brush& brush, float x, float y) {
+    graphics.DrawString(text.c_str(), -1, &font, Gdiplus::PointF(x, y), &brush);
+}
+
+void DrawRight(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::Font& font,
+               Gdiplus::Brush& brush, float right, float y, float height) {
+    Gdiplus::StringFormat format;
+    format.SetAlignment(Gdiplus::StringAlignmentFar);
+    format.SetLineAlignment(Gdiplus::StringAlignmentNear);
+    format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    const Gdiplus::RectF layout(0.0f, y, right, height);
+    graphics.DrawString(text.c_str(), -1, &font, layout, &format, &brush);
+}
+
+}  // namespace
+
+Flyout::Flyout(HINSTANCE instance) : instance_(instance) {}
+
+Flyout::~Flyout() {
+    if (window_ != nullptr) {
+        DestroyWindow(window_);
+        window_ = nullptr;
+    }
+}
+
+bool Flyout::EnsureCreated() {
+    if (window_ != nullptr) {
+        return true;
+    }
+
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.style = CS_HREDRAW | CS_VREDRAW;
+    windowClass.lpfnWndProc = &Flyout::WindowProc;
+    windowClass.hInstance = instance_;
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.lpszClassName = kClassName;
+    if (RegisterClassExW(&windowClass) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        return false;
+    }
+
+    window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kClassName, L"WindowsMonitor",
+                              WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance_, this);
+    if (window_ == nullptr) {
+        return false;
+    }
+    dpi_ = GetWindowDpi(window_);
+    return true;
+}
+
+bool Flyout::IsVisible() const {
+    return window_ != nullptr && IsWindowVisible(window_) != FALSE;
+}
+
+void Flyout::Show(const Snapshot& snapshot, bool paused, const RECT& anchor, bool anchorValid) {
+    if (!EnsureCreated()) {
+        return;
+    }
+    snapshot_ = snapshot;
+    paused_ = paused;
+
+    dpi_ = GetWindowDpi(window_);
+    ResizeForDpi(dpi_);
+    PositionForAnchor(anchor, anchorValid);
+
+    const UINT actualDpi = GetWindowDpi(window_);
+    if (actualDpi != dpi_) {
+        dpi_ = actualDpi;
+        ResizeForDpi(dpi_);
+        PositionForAnchor(anchor, anchorValid);
+    }
+
+    ShowWindow(window_, SW_SHOWNORMAL);
+    SetForegroundWindow(window_);
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
+void Flyout::Hide() {
+    if (window_ != nullptr && IsWindowVisible(window_)) {
+        ShowWindow(window_, SW_HIDE);
+    }
+}
+
+void Flyout::Update(const Snapshot& snapshot, bool paused) {
+    snapshot_ = snapshot;
+    paused_ = paused;
+    if (window_ != nullptr && IsWindowVisible(window_)) {
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+}
+
+void Flyout::ResizeForDpi(UINT dpi) {
+    if (window_ == nullptr) {
+        return;
+    }
+    const int width = ScaleForDpi(kLogicalWidth, dpi);
+    const int height = ScaleForDpi(kLogicalHeight, dpi);
+    SetWindowPos(window_, nullptr, 0, 0, width, height,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    UpdateRegion();
+}
+
+void Flyout::PositionForAnchor(const RECT& anchor, bool anchorValid) {
+    if (window_ == nullptr) {
+        return;
+    }
+
+    RECT windowRect{};
+    GetWindowRect(window_, &windowRect);
+    const int width = windowRect.right - windowRect.left;
+    const int height = windowRect.bottom - windowRect.top;
+
+    POINT reference{};
+    if (anchorValid) {
+        reference.x = anchor.left + (anchor.right - anchor.left) / 2;
+        reference.y = anchor.top + (anchor.bottom - anchor.top) / 2;
+    } else {
+        reference.x = anchor.left;
+        reference.y = anchor.top;
+    }
+
+    const HMONITOR monitor = MonitorFromPoint(reference, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO monitorInfo{};
+    monitorInfo.cbSize = sizeof(monitorInfo);
+    if (!GetMonitorInfoW(monitor, &monitorInfo)) {
+        return;
+    }
+    const RECT& work = monitorInfo.rcWork;
+
+    int x = 0;
+    int y = 0;
+    if (anchorValid) {
+        x = anchor.right - width + ScaleForDpi(8, dpi_);
+        y = anchor.top - height - ScaleForDpi(8, dpi_);
+        if (y < work.top) {
+            y = anchor.bottom + ScaleForDpi(8, dpi_);
+        }
+    } else {
+        x = anchor.left - width + ScaleForDpi(16, dpi_);
+        y = anchor.top - height - ScaleForDpi(16, dpi_);
+        if (y < work.top) {
+            y = anchor.top + ScaleForDpi(16, dpi_);
+        }
+    }
+
+    const int maxX = std::max<int>(work.left, work.right - width);
+    const int maxY = std::max<int>(work.top, work.bottom - height);
+    x = std::clamp(x, static_cast<int>(work.left), maxX);
+    y = std::clamp(y, static_cast<int>(work.top), maxY);
+
+    SetWindowPos(window_, HWND_TOPMOST, x, y, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+void Flyout::UpdateRegion() {
+    if (window_ == nullptr) {
+        return;
+    }
+    RECT rect{};
+    GetWindowRect(window_, &rect);
+    const int width = rect.right - rect.left;
+    const int height = rect.bottom - rect.top;
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    const int radius = ScaleForDpi(12, dpi_);
+    HRGN region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
+    if (region != nullptr) {
+        if (!SetWindowRgn(window_, region, TRUE)) {
+            DeleteObject(region);
+        }
+    }
+}
+
+LRESULT CALLBACK Flyout::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    Flyout* flyout = reinterpret_cast<Flyout*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        flyout = static_cast<Flyout*>(create->lpCreateParams);
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(flyout));
+        flyout->window_ = window;
+    }
+    if (flyout == nullptr) {
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+    return flyout->HandleMessage(message, wParam, lParam);
+}
+
+LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
+    switch (message) {
+        case WM_ACTIVATE:
+            if (LOWORD(wParam) == WA_INACTIVE) {
+                Hide();
+            }
+            return 0;
+
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_PAINT: {
+            PAINTSTRUCT paint{};
+            HDC dc = BeginPaint(window_, &paint);
+            if (dc != nullptr) {
+                Paint(dc);
+                EndPaint(window_, &paint);
+            }
+            return 0;
+        }
+
+        case WM_SIZE:
+            UpdateRegion();
+            InvalidateRect(window_, nullptr, FALSE);
+            return 0;
+
+        case WM_DPICHANGED: {
+            dpi_ = HIWORD(wParam);
+            const int width = ScaleForDpi(kLogicalWidth, dpi_);
+            const int height = ScaleForDpi(kLogicalHeight, dpi_);
+            SetWindowPos(window_, nullptr, 0, 0, width, height,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            UpdateRegion();
+            InvalidateRect(window_, nullptr, FALSE);
+            return 0;
+        }
+
+        case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE) {
+                Hide();
+                return 0;
+            }
+            break;
+
+        case WM_CLOSE:
+            Hide();
+            return 0;
+
+        case WM_DESTROY:
+            return 0;
+
+        case WM_NCDESTROY: {
+            const LRESULT result = DefWindowProcW(window_, message, wParam, lParam);
+            window_ = nullptr;
+            return result;
+        }
+
+        default:
+            break;
+    }
+    return DefWindowProcW(window_, message, wParam, lParam);
+}
+
+void Flyout::Paint(HDC dc) {
+    RECT client{};
+    GetClientRect(window_, &client);
+    const int width = client.right - client.left;
+    const int height = client.bottom - client.top;
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+
+    Gdiplus::Bitmap bitmap(width, height, PixelFormat32bppPARGB);
+    Gdiplus::Graphics graphics(&bitmap);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+    graphics.Clear(Rgb(28, 30, 35));
+
+    const float scale = static_cast<float>(dpi_) / 96.0f;
+    auto px = [scale](float value) { return value * scale; };
+
+    const Gdiplus::Color textColor = Rgb(238, 240, 244);
+    const Gdiplus::Color mutedColor = Rgb(156, 162, 172);
+    const Gdiplus::Color faintColor = Rgb(112, 118, 128);
+    const Gdiplus::Color accentCpu = Rgb(75, 200, 120);
+    const Gdiplus::Color accentMemory = Rgb(104, 170, 255);
+
+    const wchar_t* familyName = L"Microsoft YaHei UI";
+    Gdiplus::FontFamily probe(familyName);
+    if (probe.GetLastStatus() != Gdiplus::Ok) {
+        familyName = L"Segoe UI";
+    }
+    Gdiplus::FontFamily fontFamily(familyName);
+
+    Gdiplus::Font titleFont(&fontFamily, px(14), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font bodyFont(&fontFamily, px(12.5f), Gdiplus::FontStyleRegular,
+                           Gdiplus::UnitPixel);
+    Gdiplus::Font valueFont(&fontFamily, px(20), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font memoryValueFont(&fontFamily, px(14), Gdiplus::FontStyleBold,
+                                  Gdiplus::UnitPixel);
+    Gdiplus::Font smallFont(&fontFamily, px(11), Gdiplus::FontStyleRegular,
+                            Gdiplus::UnitPixel);
+    Gdiplus::Font footerFont(&fontFamily, px(10.5f), Gdiplus::FontStyleRegular,
+                             Gdiplus::UnitPixel);
+
+    Gdiplus::SolidBrush textBrush(textColor);
+    Gdiplus::SolidBrush mutedBrush(mutedColor);
+    Gdiplus::SolidBrush faintBrush(faintColor);
+
+    const float margin = px(20);
+    const float innerWidth = static_cast<float>(width) - margin * 2.0f;
+    const float right = static_cast<float>(width) - margin;
+
+    DrawLeft(graphics, L"WindowsMonitor", titleFont, textBrush, margin, px(12));
+    DrawRight(graphics, L"1 Hz", smallFont, faintBrush, right, px(16), px(20));
+
+    // CPU
+    DrawLeft(graphics, L"CPU", bodyFont, mutedBrush, margin, px(48));
+    std::wstring cpuValue = L"采样中…";
+    double cpuFraction = 0.0;
+    if (snapshot_.cpu.valid) {
+        wchar_t buffer[32]{};
+        StringCchPrintfW(buffer, _countof(buffer), L"%.1f%%", snapshot_.cpu.percent);
+        cpuValue = buffer;
+        cpuFraction = snapshot_.cpu.percent / 100.0;
+    }
+    DrawRight(graphics, cpuValue, valueFont, textBrush, right, px(41), px(34));
+    DrawBar(graphics, margin, px(77), innerWidth, px(8), cpuFraction, accentCpu);
+
+    // Memory
+    DrawLeft(graphics, L"内存", bodyFont, mutedBrush, margin, px(101));
+    std::wstring memoryValue = L"采样中…";
+    double memoryFraction = 0.0;
+    if (snapshot_.memory.valid) {
+        const std::wstring used = FormatBytes(snapshot_.memory.usedBytes);
+        const std::wstring total = FormatBytes(snapshot_.memory.totalBytes);
+        memoryValue = used + L" / " + total;
+        memoryFraction =
+            ComputeMemoryUsagePercent(snapshot_.memory.totalBytes, snapshot_.memory.availableBytes) /
+            100.0;
+    }
+    DrawRight(graphics, memoryValue, memoryValueFont, textBrush, right, px(97), px(28));
+    DrawBar(graphics, margin, px(129), innerWidth, px(8), memoryFraction, accentMemory);
+
+    Gdiplus::Pen separator(Rgb(58, 61, 70), std::max(1.0f, scale));
+    graphics.DrawLine(&separator, margin, px(151), right, px(151));
+
+    // Self-monitoring footer.
+    std::wstring selfLine = L"自身占用：采样中…";
+    if (snapshot_.self.valid) {
+        wchar_t buffer[160]{};
+        const std::wstring privateMemory = FormatBytes(snapshot_.self.privateBytes);
+        StringCchPrintfW(buffer, _countof(buffer), L"自身 CPU %.2f%%  ·  私有内存 %ls",
+                         snapshot_.self.cpuPercent, privateMemory.c_str());
+        selfLine = buffer;
+    }
+    DrawLeft(graphics, selfLine, smallFont, mutedBrush, margin, px(163));
+
+    wchar_t resources[96]{};
+    StringCchPrintfW(resources, _countof(resources), L"GDI %u  ·  USER %u",
+                     snapshot_.self.gdiObjects, snapshot_.self.userObjects);
+    DrawLeft(graphics, resources, footerFont, faintBrush, margin, px(184));
+
+    DrawLeft(graphics, paused_ ? L"已暂停 · 右键托盘图标恢复" : L"每秒刷新 · 点击托盘图标关闭",
+             footerFont, faintBrush, margin, px(212));
+
+    Gdiplus::Graphics target(dc);
+    target.DrawImage(&bitmap, 0, 0);
+}
+
+}  // namespace wm

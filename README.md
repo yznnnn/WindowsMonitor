@@ -31,7 +31,7 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-生成物为 `build\Release\WindowsMonitor.exe`。
+生成物为 `build\bin\WindowsMonitor.exe`。
 
 温度辅助进程使用 .NET Framework 4.8 自带的 `csc.exe` 编译；Windows 10/11 默认包含 .NET Framework 4.8。若找不到 `csc.exe`，主程序仍可构建，但温度功能不可用。LibreHardwareMonitorLib 0.9.4 和 HidSharp 2.1.0 已放在 `third_party/librehardwaremonitor/`，许可证一并附带。
 
@@ -44,10 +44,25 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
+## 构建输出
+
+可执行文件统一放在 `build\bin`：
+
+| 路径 | 用途 |
+|---|---|
+| `build\bin\WindowsMonitor.exe` | 主程序 |
+| `build\bin\WindowsMonitor.SensorHost.exe` | 可选温度辅助进程 |
+| `build\bin\LibreHardwareMonitorLib.dll`、`build\bin\HidSharp.dll` | 温度辅助进程依赖 |
+| `build\bin\wm_probe.exe`、`build\bin\wm_temp_probe.exe` | 诊断工具 |
+| `build\bin\wm_tests.exe` | 单元测试 |
+| `build\lib\libwm_core.a` | 静态库（中间产物） |
+
+构建中间文件仍在 `build\CMakeFiles` 和 `build\sensorhost`。MSVC 多配置生成器同样把可执行文件放到 `build\bin`。
+
 ## 运行
 
 ```powershell
-.\build\WindowsMonitor.exe
+.\build\bin\WindowsMonitor.exe
 ```
 
 程序没有主窗口。Windows 11 可能把新托盘图标折叠到溢出区，请在任务栏设置里固定它。右键图标可以暂停或退出，也可以打开“显示迷你条”。
@@ -81,13 +96,13 @@ ctest --test-dir build --output-on-failure
 诊断工具（不是常驻程序）：
 
 ```powershell
-.\build\wm_probe.exe
+.\build\bin\wm_probe.exe
 ```
 
 它会等待约 1 秒后打印逻辑核数量、每核占用率和每个 GPU 适配器的占用/显存，用于验证 PDH/DXGI 是否在当前机器上可用。
 
 ```powershell
-.\build\wm_temp_probe.exe
+.\build\bin\wm_temp_probe.exe
 ```
 
 它会启动普通权限的 SensorHost，等待约 3.5 秒后打印温度读数；普通权限下通常只有 GPU 温度。

@@ -19,7 +19,7 @@
 | 每网卡网速与 IP | IP Helper `GetAdaptersAddresses`（首选单播地址）+ `GetIfTable2`，64 位收发字节计数差值 / QPC 实际间隔，已实现 |
 | 温度 | 独立可选的 `SensorHost.exe`，.NET Framework C# + LibreHardwareMonitorLib 0.9.4，命名管道 IPC，已实现 |
 | 任务栏监控条 | 每个 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 一个无激活透明子窗口，每屏独立 DPI，默认开启，已实现 |
-| 打包 | 主程序单 exe；可选温度功能附带 SensorHost 和第三方 DLL，后续加签名安装包 |
+| 打包 | 单个 `WindowsMonitor.exe`；版本号来自根目录 `VERSION`；可选温度辅助进程与第三方 DLL 作为 RCDATA 内嵌，启用时解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<sha256>\`；后续加签名安装包 |
 
 严格来说 C++ 和 Rust 对这个程序的运行时效率没有可测差异。选择 C++ 是因为 Win32、PDH、COM 和托盘 API 可以直接使用，二进制没有额外运行时依赖。
 
@@ -141,6 +141,14 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 6. 普通权限下通常只能拿到 GPU 温度；CPU 温度需要管理员权限。非管理员连接时详情弹窗显示“CPU 温度需要管理员权限”，不伪造 CPU 温度。
 7. 管道关闭后辅助进程退出；主程序退出、关闭温度监控或重新启动辅助进程时都会停止旧实例。辅助进程的资源占用单独记录在 README。
 8. 温度读不到时显示状态文本，不使用 WMI ACPI 热区冒充 CPU 核心温度；HWiNFO Shared Memory 和 NVML 直连尚未实现。
+9. 温度辅助进程、LibreHardwareMonitorLib.dll 和 HidSharp.dll 作为 RCDATA 内嵌在 `WindowsMonitor.exe` 中；启用温度时按载荷 SHA-256 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<sha256>\`，已存在文件重新校验，损坏时替换，旧载荷目录尽力清理。发布产物不再散放这三个文件。
+
+## 版本与发布（已实现）
+
+- 根目录 `VERSION` 是 SemVer 2.0.0 版本号的唯一可写来源；CMake 生成 `wm_version.h`、Windows `VERSIONINFO` 和 `asInvoker` manifest。`FileVersion` 为四段数值，`ProductVersion` 保留完整 SemVer 字符串。
+- Git tag 为 `v<VERSION>`；`tools/release.ps1` 默认校验工作树干净且 `HEAD` 正好带有该 tag，`-AllowDirty` 仅用于本地验证。
+- 产物为 `dist\WindowsMonitor-<version>-win-x64.exe`，附带 `SHA256SUMS` 和 `.release.json` 来源信息。脚本检查导入表只包含 Windows 系统 DLL，并在只含单个 exe 的空目录中做版本输出和温度载荷解包冒烟测试。
+- 仅本机 w64devkit 发布；代码签名、安装包、自动更新和 CI 待后续实现。
 
 ## 后续阶段
 

@@ -1,0 +1,83 @@
+# 版本与发布
+
+## 版本号
+
+仓库根目录的 [`VERSION`](../VERSION) 是产品版本的唯一可写来源，当前为 `0.2.0`，遵循 SemVer 2.0.0：
+
+- 功能新增提升 `MINOR`，兼容性修复提升 `PATCH`，不兼容变更提升 `MAJOR`。已发布的版本号不重写，修复后发新版本。
+- 预发布版本写成 `0.2.0-rc.1`；Git tag 在版本前加 `v`，例如 `v0.2.0`。正式发布要求 tag 正好指向 `HEAD`。
+- CMake 读取 `VERSION` 生成构建目录下的 `generated/wm_version.h`、`windowsmonitor_version.rc` 和 `WindowsMonitor.manifest`，不要手动修改生成文件。
+- Windows 版本资源包含两个视图：`FileVersion` 固定四段数值（`0.2.0` 对应 `0.2.0.0`），`ProductVersion` 字符串保留完整 SemVer（含预发布后缀）。数值视图无法表达 `-rc.1`，也不参与预发布排序。
+- `VERSION` 变更后 CMake 会自动重新配置；详情弹窗、托盘菜单“关于”、`--version`、PE 版本资源使用同一份版本号。界面同时显示构建时的提交短哈希。
+
+## 发布产物
+
+正式产物只有一个可执行文件：
+
+```text
+dist\WindowsMonitor-0.2.0-win-x64.exe
+```
+
+它会导入的 DLL 只来自 Windows 系统目录（`KERNEL32`、`USER32`、`GDI32`、`gdiplus`、`pdh`、`dxgi`、`bcrypt` 等），不依赖 VC++ 运行库，也不要求主程序旁边放任何文件。可选温度功能的三个文件作为 RCDATA 内嵌在同一个 exe 中：
+
+1. 用户第一次启用温度监控（或运行 `--prepare-temperature`）时，主程序计算内嵌载荷的 SHA-256，并解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<sha256>\`。
+2. 每次启动都会重新校验文件大小和内容；已存在的有效载荷直接复用，损坏的载荷会被替换。
+3. 新载荷写完后做字节级校验，再原子重命名为最终目录；旧载荷目录在成功校验后尽力清理。解包路径不使用 `%TEMP%`，也不使用 exe 所在目录。
+4. 温度辅助进程仍是独立的 .NET Framework 4.8 进程，只在启用温度时运行，主程序保持普通权限。Windows 10 1903+ 和 Windows 11 自带 .NET Framework 4.8；1809 等旧系统需另行安装。
+
+`dist` 中同时生成两类非运行时文件：
+
+- `SHA256SUMS`：`dist` 中所有 `WindowsMonitor-*-win-x64.exe` 的 SHA-256，用于检查下载完整性。
+- `WindowsMonitor-<version>-win-x64.release.json`：版本、commit、tag、dirty 标记、构建时间、编译器、CMake 版本、导入的 DLL 列表和 SHA-256。
+
+它们不是运行依赖，可以不随 exe 一起复制。当前不生成 PDB；将来如附带 PDB，应放在单独文件而不是 exe 内。
+
+## 本机发布步骤
+
+发布机需要 w64devkit 工具链（`cmake`、`ninja`、`g++`、`ctest`、`objdump`）和系统自带的 .NET Framework 4.8 `csc.exe` 在 PATH 中：
+
+```powershell
+$env:Path = "D:\Tools\WindowsMonitor-toolchain\w64devkit\bin;$env:Path"
+```
+
+1. 修改 `VERSION`、`CHANGELOG.md` 和需要更新的文档；运行测试。
+2. 提交全部修改。
+3. 创建指向该提交的 tag：`git tag -a v0.2.0 -m "WindowsMonitor 0.2.0"`。
+4. 运行发布脚本：
+
+```powershell
+pwsh -File .\tools\release.ps1
+```
+
+也可以直接 `.\tools\release.ps1`（取决于本机 PowerShell 执行策略；必要时用 `pwsh -ExecutionPolicy Bypass -File ...`）。
+
+脚本默认拒绝脏工作树或 `HEAD` 没有 `v<VERSION>` tag 的构建。开发期间只想验证流程时可以加 `-AllowDirty`，它会把 `dirty` 写入元数据并打印警告；这类产物不能当作正式发布。
+
+脚本执行以下检查：
+
+- `VERSION` 格式和 Windows 四段版本号的对应关系；
+- 使用 w64devkit 配置并构建 Release；强制 `WM_REQUIRE_SENSORHOST=ON`，找不到 C# 编译器时配置直接失败，不会悄悄发出没有温度载荷的包；
+- 运行 `ctest`（可用 `-SkipTests` 跳过，但正式发布不要跳过）；
+- `FileVersionInfo` 与 `VERSION` 一致；
+- 用 `objdump -p` 确认每个导入 DLL 都存在于 `%SystemRoot%\System32`；出现 `libstdc++`/`libgcc` 等依赖会失败；
+- 把只有 `WindowsMonitor.exe` 的目录中的 exe 复制到空的临时目录，运行 `--version` 和 `--prepare-temperature`，确认版本输出和温度载荷解包不依赖旁边文件；
+- 写入 `dist` 并生成校验和、元数据。
+
+默认使用独立的 `build-release` 构建目录，产物在 `dist`；两者都被 `.gitignore` 忽略。
+
+## 手工冒烟检查
+
+发布前在干净的 Windows 10/11 环境至少检查：
+
+- 从只含 exe 的目录启动，常规权限下托盘常驻、详情弹窗和迷你条可用；
+- 首次勾选“温度监控”能启动辅助进程，GPU 温度出现；普通权限不伪造 CPU 温度；
+- 勾选“以管理员身份重启温度监控”能经 UAC 读取 CPU 温度；
+- 检查 `%LOCALAPPDATA%\WindowsMonitor\runtime` 下只保留当前载荷目录；
+- 退出后 `WindowsMonitor.exe` 和 `WindowsMonitor.SensorHost.exe` 进程均已结束。
+
+## 待办
+
+- 代码签名（SHA-256 + RFC 3161 时间戳）；当前没有证书，正式发布前至少保留 `SHA256SUMS` 并说明未签名。
+- CI 自动从 tag 构建和发布。
+- 安装包、自动更新和 24 小时 soak test 尚未实现。
+- 温度功能仍使用系统 .NET Framework 4.8；若将来要求彻底不依赖 .NET，需要单独评估 NativeAOT 或原生实现，不属于当前发布机制。

@@ -1,0 +1,5 @@
+// Generated from cmake/temperature_payload.rc.in. Do not edit the build copy.
+// Resource IDs must match src/core/temperature_payload.cpp.
+301 RCDATA "@WM_SENSORHOST_PAYLOAD_RC@"
+302 RCDATA "@WM_LHM_PAYLOAD_RC@"
+303 RCDATA "@WM_HIDSHARP_PAYLOAD_RC@"

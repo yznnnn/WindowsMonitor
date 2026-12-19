@@ -1,0 +1,23 @@
+# 变更记录
+
+格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
+
+## [0.2.0] - 2026-12-19
+
+### 新增
+
+- 版本号单一来源：根目录 `VERSION` 生成 `wm_version.h`、Windows `VERSIONINFO`（FileVersion / ProductVersion）和 `asInvoker` manifest；托盘菜单增加“关于 WindowsMonitor”，详情弹窗显示版本号，`WindowsMonitor.exe --version` 可查询版本。
+- 单文件发布：`WindowsMonitor.SensorHost.exe` 与 `LibreHardwareMonitorLib.dll`、`HidSharp.dll` 作为 RCDATA 资源内嵌在主程序；启用温度监控时按载荷 SHA-256 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<sha256>\` 并校验，旧版本目录在下次启动时尽力清理。
+- 本机发布脚本 `tools/release.ps1`：校验版本/tag/干净工作树、构建、运行测试、检查 PE 版本资源与导入表（只允许 Windows 系统 DLL）、在只含单个 exe 的空目录中做冒烟测试，并生成 `dist\WindowsMonitor-<version>-win-x64.exe`、`SHA256SUMS` 和发布元数据。
+- `--prepare-temperature` 命令行选项，预热并校验内嵌温度辅助进程载荷，供发布脚本冒烟测试使用。
+
+### 变更
+
+- 构建输出 `build\bin` 不再散放 `WindowsMonitor.SensorHost.exe` 和两个 DLL；它们只作为主程序内嵌载荷存在，构建中间文件保留在 `build\sensorhost`。
+- `wm_temp_probe.exe` 和单元测试也内嵌同一份温度载荷；新增内嵌载荷解包、复用和损坏修复测试。
+
+### 已知限制
+
+- 尚未配置代码签名和安装包；SmartScreen 可能对新的未签名下载提示警告。
+- 温度功能仍依赖系统自带的 .NET Framework 4.8；Windows 10 1809 等旧系统需另行安装。
+- 发布仅在本机通过 w64devkit 工具链验证，尚未接入 CI。

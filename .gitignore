@@ -1,6 +1,8 @@
 /build/
+/build-release/
 /build-calib/
 /build-calib-make/
+/dist/
 /out/
 /.vs/
 /.vscode/

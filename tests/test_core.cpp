@@ -1,12 +1,18 @@
 #include "core/metrics.h"
 #include "core/latest_value.h"
 #include "core/details.h"
+#include "core/temperature_payload.h"
+
+#include <windows.h>
 
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <string>
 #include <thread>
 
 namespace {
@@ -22,6 +28,19 @@ void Expect(bool condition, const char* message) {
 
 bool NearlyEqual(double a, double b, double epsilon = 0.0001) {
     return std::fabs(a - b) <= epsilon;
+}
+
+std::string Utf8(const std::wstring& text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(),
+                                           static_cast<int>(text.size()), nullptr, 0, nullptr,
+                                           nullptr);
+    std::string result(static_cast<std::size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(),
+                        length, nullptr, nullptr);
+    return result;
 }
 
 void TestCpuUsage() {
@@ -257,6 +276,64 @@ void TestGpuVersionFormatting() {
            "a negative CUDA version should be rejected");
 }
 
+#ifdef WM_HAVE_EMBEDDED_SENSORHOST
+void TestEmbeddedTemperaturePayload() {
+    std::error_code ec;
+    const std::filesystem::path tempRoot = std::filesystem::temp_directory_path(ec);
+    Expect(!ec, "temporary directory should be available");
+    if (ec) {
+        return;
+    }
+    const std::filesystem::path root =
+        tempRoot / (L"WindowsMonitor-payload-test-" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(root, ec);
+    ec.clear();
+
+    std::wstring error;
+    const std::wstring first = wm::EnsureTemperaturePayload(root.wstring(), &error);
+    if (first.empty()) {
+        std::fprintf(stderr, "payload extraction error: %s (root=%s)\n", Utf8(error).c_str(),
+                     Utf8(root.wstring()).c_str());
+    }
+    Expect(!first.empty(), "embedded temperature payload should extract");
+    Expect(error.empty(), "successful payload extraction should not set an error");
+    if (!first.empty()) {
+        const std::filesystem::path helper(first);
+        const std::filesystem::path payloadDirectory = helper.parent_path();
+        Expect(std::filesystem::exists(helper), "extracted helper executable should exist");
+        Expect(std::filesystem::exists(payloadDirectory / L"LibreHardwareMonitorLib.dll"),
+               "extracted LibreHardwareMonitorLib.dll should exist");
+        Expect(std::filesystem::exists(payloadDirectory / L"HidSharp.dll"),
+               "extracted HidSharp.dll should exist");
+        Expect(payloadDirectory.parent_path() == root,
+               "payload should be extracted below the supplied runtime root");
+        Expect(payloadDirectory.filename().wstring().size() == 64,
+               "payload directory should be named by its SHA-256 digest");
+
+        const std::uintmax_t helperSize = std::filesystem::file_size(helper, ec);
+        Expect(!ec && helperSize > 0, "extracted helper should not be empty");
+
+        std::wstring secondError;
+        const std::wstring second = wm::EnsureTemperaturePayload(root.wstring(), &secondError);
+        Expect(second == first && secondError.empty(),
+               "a second call should reuse the verified payload");
+
+        {
+            std::ofstream corrupt(helper, std::ios::binary | std::ios::trunc);
+            corrupt << "corrupt";
+        }
+        std::wstring thirdError;
+        const std::wstring third = wm::EnsureTemperaturePayload(root.wstring(), &thirdError);
+        Expect(third == first, "corrupted payload should be repaired at the same path");
+        const std::uintmax_t repairedSize = std::filesystem::file_size(helper, ec);
+        Expect(!ec && repairedSize == helperSize,
+               "repaired helper should match the original payload size");
+    }
+
+    std::filesystem::remove_all(root, ec);
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -268,6 +345,9 @@ int main() {
     TestLatestValue();
     TestGpuLuidParsing();
     TestGpuVersionFormatting();
+#ifdef WM_HAVE_EMBEDDED_SENSORHOST
+    TestEmbeddedTemperaturePayload();
+#endif
 
     if (failures == 0) {
         std::puts("All core tests passed.");

@@ -1,0 +1,29 @@
+// Generated from cmake/windows_version.rc.in. Do not edit the build copy.
+1 VERSIONINFO
+FILEVERSION @WM_VERSION_COMMA@
+PRODUCTVERSION @WM_VERSION_COMMA@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS @WM_VERSION_FILEFLAGS@
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "WindowsMonitor\0"
+      VALUE "FileVersion", "@WM_VERSION_FOUR_PART@\0"
+      VALUE "InternalName", "WindowsMonitor\0"
+      VALUE "OriginalFilename", "WindowsMonitor.exe\0"
+      VALUE "ProductName", "WindowsMonitor\0"
+      VALUE "ProductVersion", "@WM_VERSION@\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 0x04B0
+  END
+END
+
+1 24 "@WM_MANIFEST_RC_PATH@"

@@ -2,6 +2,8 @@
 
 一个面向 Windows 10/11 的低占用托盘性能监控工具。原生 C++20 / Win32，1 Hz 采集 CPU、物理内存、GPU 和每网卡实时网速；托盘图标、悬停提示、详情弹窗、迷你条、每显示器任务栏监控、暂停、开机启动和自身资源监控均可用，另提供可选的温度辅助进程。
 
+当前版本 `0.2.0` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.2.0-win-x64.exe`：可选温度辅助进程和两个 DLL 内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。
+
 ## 当前功能
 
 - CPU 总占用率：`GetSystemTimes`，两次采样求差
@@ -36,7 +38,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 生成物为 `build\bin\WindowsMonitor.exe`。
 
-温度辅助进程使用 .NET Framework 4.8 自带的 `csc.exe` 编译；Windows 10/11 默认包含 .NET Framework 4.8。若找不到 `csc.exe`，主程序仍可构建，但温度功能不可用。LibreHardwareMonitorLib 0.9.4 和 HidSharp 2.1.0 已放在 `third_party/librehardwaremonitor/`，许可证一并附带。
+温度辅助进程使用 .NET Framework 4.8 自带的 `csc.exe` 编译；Windows 10/11 默认包含 .NET Framework 4.8（1809 等旧版本需另行安装）。若找不到 `csc.exe`，普通开发构建仍可生成主程序，但不会内嵌温度载荷，温度功能显示不可用；发布脚本会传 `-DWM_REQUIRE_SENSORHOST=ON`，此时找不到 `csc.exe` 会直接配置失败。LibreHardwareMonitorLib 0.9.4 和 HidSharp 2.1.0 已放在 `third_party/librehardwaremonitor/`，许可证一并附带。
 
 也可以用 w64devkit 的 GCC / Ninja 构建（当前开发环境用 GCC 16.2 验证）：
 
@@ -53,15 +55,33 @@ ctest --test-dir build --output-on-failure
 
 | 路径 | 用途 |
 |---|---|
-| `build\bin\WindowsMonitor.exe` | 主程序 |
-| `build\bin\WindowsMonitor.SensorHost.exe` | 可选温度辅助进程 |
-| `build\bin\LibreHardwareMonitorLib.dll`、`build\bin\HidSharp.dll` | 温度辅助进程依赖 |
+| `build\bin\WindowsMonitor.exe` | 主程序（内嵌温度辅助进程载荷，约 2.4 MB） |
 | `build\bin\wm_probe.exe`、`build\bin\wm_temp_probe.exe` | 诊断工具 |
 | `build\bin\wm_tests.exe` | 单元测试 |
 | `build\bin\wm_calibrate.exe` | 数据校准工具（受控负载 + JSONL 记录） |
 | `build\lib\libwm_core.a` | 静态库（中间产物） |
 
-构建中间文件仍在 `build\CMakeFiles` 和 `build\sensorhost`。MSVC 多配置生成器同样把可执行文件放到 `build\bin`。
+构建输出不再包含散放的 `WindowsMonitor.SensorHost.exe`、`LibreHardwareMonitorLib.dll`、`HidSharp.dll`：它们作为 RCDATA 资源内嵌在 `WindowsMonitor.exe`（以及 `wm_temp_probe.exe`）中；编译后的辅助进程和 DLL 中间文件在 `build\sensorhost`。构建中间文件仍在 `build\CMakeFiles`。MSVC 多配置生成器同样把可执行文件放到 `build\bin`。
+
+主程序带 Windows 版本资源和 `asInvoker` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.2.0.0` 和 `ProductVersion` `0.2.0`。`WindowsMonitor.exe --version` 在已连接的终端输出 `WindowsMonitor 0.2.0`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
+
+## 发布
+
+本机发布使用 `tools\release.ps1`，默认要求工作树干净、`HEAD` 已打 `v<VERSION>` tag：
+
+```powershell
+$env:Path = "D:\Tools\WindowsMonitor-toolchain\w64devkit\bin;$env:Path"
+git tag -a v0.2.0 -m "WindowsMonitor 0.2.0"
+pwsh -File .\tools\release.ps1
+```
+
+脚本使用独立的 `build-release` 目录，强制内嵌温度载荷，构建并运行测试，检查 exe 的版本资源和 DLL 导入表（所有导入必须来自 `%SystemRoot%\System32`），再把单个 exe 放进空目录做 `--version`、`--prepare-temperature` 冒烟测试，最后写入：
+
+- `dist\WindowsMonitor-0.2.0-win-x64.exe`：唯一需要分发的可执行文件；
+- `dist\SHA256SUMS`：该 exe 的 SHA-256；
+- `dist\WindowsMonitor-0.2.0-win-x64.release.json`：版本、commit、工具链、导入表等来源信息。
+
+开发期间可加 `-AllowDirty` 跳过干净工作树和 tag 校验，仅作本地验证；脚本会打印警告并在元数据中标记 `dirty`。当前未配置代码签名，Windows 可能对新的未签名下载显示 SmartScreen 提示。完整流程、约束和待办见 [docs/release.md](docs/release.md)。
 
 ## 运行
 
@@ -75,7 +95,7 @@ ctest --test-dir build --output-on-failure
 
 迷你条默认关闭。左键点击迷你条打开详情；右键打开菜单；按住拖动可移动位置。位置保存在 `HKCU\Software\WindowsMonitor`，不写文件、不需要管理员权限。
 
-温度监控默认关闭。右键托盘菜单勾选“温度监控”后，主程序会启动独立的 `WindowsMonitor.SensorHost.exe`。普通权限下可读取 GPU 温度；要读取 CPU 温度，请再选择“以管理员身份重启温度监控”并确认 UAC。辅助进程退出或主程序退出后管道关闭，辅助进程随之退出。温度会显示在详情弹窗和托盘悬停提示中。
+温度监控默认关闭。右键托盘菜单勾选“温度监控”后，主程序会把内嵌的辅助进程和 DLL 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<载荷 SHA-256>\` 并启动独立的 `WindowsMonitor.SensorHost.exe`；已有有效载荷直接复用，损坏或缺失会被重新写入并校验。普通权限下可读取 GPU 温度；要读取 CPU 温度，请再选择“以管理员身份重启温度监控”并确认 UAC。辅助进程退出或主程序退出后管道关闭，辅助进程随之退出。温度会显示在详情弹窗和托盘悬停提示中。
 
 每网卡网速和 IP 地址只在详情弹窗可见或任务栏监控开启时采样；只显示迷你条时不会额外采样网速。任务栏监控条显示已连接且速率有效的**物理网卡**的合计上传/下载速率，不把断开或尚未建立基准的网卡计入。VPN 隧道、虚拟交换机等虚拟适配器看到的流量会被承载它的物理网卡重复计数，所以合计优先只统计 `HardwareInterface` 网卡；没有可用物理网卡时（例如虚拟机）才退回为所有已连接网卡求和。详情弹窗仍逐张网卡显示。新出现的网卡、重新连接的网卡或计数器归零后会先重建基准，第一帧显示“采样中…”，下一帧才显示速率，避免把累计计数或重置误算成瞬时尖峰。IP 只显示 DAD 状态为 Preferred 且仍在有效期内的地址；IPv6 链路本地地址附带 scope id（如 `%5`）。
 
@@ -125,9 +145,10 @@ src/app/       托盘、详情弹窗、迷你条、每显示器任务栏监控�
 sensorhost/    C# 温度辅助进程源码
 third_party/   LibreHardwareMonitorLib / HidSharp 及其许可证
 tests/         核心计算、网速速率计算和快照缓冲区测试
-tools/         诊断探针（wm_probe、wm_temp_probe）、校准工具（wm_calibrate、calibration/ 脚本）
+tools/         诊断探针（wm_probe、wm_temp_probe）、校准工具、release.ps1 发布脚本
 docs/design.md 架构、约束和后续阶段
 docs/calibration.md 数据校准报告
+docs/release.md 版本与发布流程
 ```
 
 ## 设计说明
@@ -138,7 +159,7 @@ docs/calibration.md 数据校准报告
 - 每网卡网速在详情弹窗可见或任务栏监控开启时通过 IP Helper 读取，使用 LUID 匹配适配器，避免把 WFP/QoS 过滤层当成多张网卡；任务栏合计优先只统计物理网卡（`HardwareInterface`），避免 VPN 隧道/虚拟交换机与物理网卡重复计数，没有物理网卡时回退到所有已连接网卡。
 - 迷你条使用 `WS_EX_NOACTIVATE`，点击/拖动不抢当前窗口焦点；检测到全屏应用或演示模式时自动隐藏。
 - 任务栏监控条为每个 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 维护一个无激活的透明子窗口，不占用任务栏按钮；主任务栏按 `TrayNotifyWnd` 定位，Windows 11 的副任务栏没有该窗口时按 88 逻辑像素的时钟区域回退定位。
-- 温度使用独立的可选 `SensorHost.exe`，不让主程序提权；它由 .NET Framework C# 编译，使用 LibreHardwareMonitorLib，普通权限可读取 GPU 温度，CPU 温度需要管理员权限（此时 LHM 可能加载其传感器驱动）。当前未使用 NativeAOT（本机没有 .NET SDK/MSVC 链接器）。
+- 温度使用独立的可选 `SensorHost.exe`，不让主程序提权；它由 .NET Framework C# 编译，使用 LibreHardwareMonitorLib，普通权限可读取 GPU 温度，CPU 温度需要管理员权限（此时 LHM 可能加载其传感器驱动）。当前未使用 NativeAOT（本机没有 .NET SDK/MSVC 链接器）。主程序把辅助进程和两个 DLL 作为 RCDATA 内嵌，按载荷哈希解包到 `%LOCALAPPDATA%`；温度功能仍依赖系统 .NET Framework 4.8。
 
 详见 [docs/design.md](docs/design.md)。
 

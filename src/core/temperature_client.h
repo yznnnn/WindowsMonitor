@@ -37,8 +37,6 @@ public:
     bool IsRunning() const;
     TemperatureState Latest() const;
 
-    static std::wstring HelperPath();
-
 private:
     void ReaderLoop();
     void ProcessLine(const std::string& line);

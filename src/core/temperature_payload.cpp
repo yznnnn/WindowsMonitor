@@ -1,0 +1,383 @@
+#include "core/temperature_payload.h"
+
+#include <windows.h>
+#include <bcrypt.h>
+#include <shlobj.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace wm {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr UINT kSensorHostResource = 301;
+constexpr UINT kLibreHardwareMonitorResource = 302;
+constexpr UINT kHidSharpResource = 303;
+constexpr std::size_t kSha256Bytes = 32;
+constexpr std::size_t kMaxPayloadFileBytes = 64 * 1024 * 1024;
+
+struct PayloadFile {
+    UINT resourceId;
+    const wchar_t* name;
+    const void* data;
+    std::size_t size;
+};
+
+void SetError(std::wstring* error, const std::wstring& text) {
+    if (error != nullptr) {
+        *error = text;
+    }
+}
+
+std::wstring ErrorWithCode(const wchar_t* what, DWORD code) {
+    return std::wstring(what) + L"（错误 " + std::to_wstring(static_cast<unsigned long>(code)) +
+           L"）";
+}
+
+bool LoadPayload(std::array<PayloadFile, 3>& files, std::wstring* error) {
+    static constexpr UINT kResourceIds[] = {
+        kSensorHostResource, kLibreHardwareMonitorResource, kHidSharpResource};
+    static constexpr const wchar_t* kFileNames[] = {
+        L"WindowsMonitor.SensorHost.exe", L"LibreHardwareMonitorLib.dll", L"HidSharp.dll"};
+
+    const HMODULE module = GetModuleHandleW(nullptr);
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        const HRSRC resource =
+            FindResourceW(module, MAKEINTRESOURCEW(kResourceIds[i]), MAKEINTRESOURCEW(10));
+        if (resource == nullptr) {
+            SetError(error, L"当前构建没有内置温度辅助进程");
+            return false;
+        }
+        const DWORD size = SizeofResource(module, resource);
+        const HGLOBAL loaded = LoadResource(module, resource);
+        const void* data = loaded != nullptr ? LockResource(loaded) : nullptr;
+        if (data == nullptr || size == 0) {
+            SetError(error, L"内置温度辅助进程资源损坏");
+            return false;
+        }
+        files[i] = PayloadFile{kResourceIds[i], kFileNames[i], data, static_cast<std::size_t>(size)};
+    }
+    return true;
+}
+
+bool Sha256(const void* data, std::size_t size, std::array<unsigned char, kSha256Bytes>& digest) {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) {
+        return false;
+    }
+
+    DWORD objectLength = 0;
+    DWORD resultLength = 0;
+    bool ok = BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
+                                reinterpret_cast<PUCHAR>(&objectLength), sizeof(objectLength),
+                                &resultLength, 0) >= 0;
+
+    std::vector<unsigned char> hashObject;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    if (ok) {
+        hashObject.resize(objectLength);
+        ok = BCryptCreateHash(algorithm, &hash, hashObject.data(), objectLength, nullptr, 0, 0) >= 0;
+    }
+    if (ok) {
+        ok = BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<void*>(data)),
+                            static_cast<ULONG>(size), 0) >= 0;
+    }
+    if (ok) {
+        ok = BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0;
+    }
+
+    if (hash != nullptr) {
+        BCryptDestroyHash(hash);
+    }
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    return ok;
+}
+
+std::wstring HexDigest(const std::array<unsigned char, kSha256Bytes>& digest) {
+    static constexpr wchar_t kHex[] = L"0123456789abcdef";
+    std::wstring text(kSha256Bytes * 2, L'0');
+    for (std::size_t i = 0; i < digest.size(); ++i) {
+        text[i * 2] = kHex[digest[i] >> 4];
+        text[i * 2 + 1] = kHex[digest[i] & 0x0f];
+    }
+    return text;
+}
+
+bool ComputePayloadKey(const std::array<PayloadFile, 3>& files, std::wstring& key) {
+    std::vector<unsigned char> concatenated;
+    std::size_t totalSize = 0;
+    for (const PayloadFile& file : files) {
+        totalSize += file.size;
+    }
+    concatenated.reserve(totalSize);
+    for (const PayloadFile& file : files) {
+        const auto* bytes = static_cast<const unsigned char*>(file.data);
+        concatenated.insert(concatenated.end(), bytes, bytes + file.size);
+    }
+
+    std::array<unsigned char, kSha256Bytes> digest{};
+    if (!Sha256(concatenated.data(), concatenated.size(), digest)) {
+        return false;
+    }
+    key = HexDigest(digest);
+    return true;
+}
+
+bool ReadFileBytes(const std::wstring& path, std::vector<unsigned char>& bytes) {
+    const HANDLE file =
+        CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    LARGE_INTEGER fileSize{};
+    bool ok = GetFileSizeEx(file, &fileSize) != FALSE && fileSize.QuadPart >= 0 &&
+              fileSize.QuadPart <= static_cast<LONGLONG>(kMaxPayloadFileBytes);
+    if (ok) {
+        bytes.resize(static_cast<std::size_t>(fileSize.QuadPart));
+        std::size_t offset = 0;
+        while (offset < bytes.size()) {
+            const DWORD chunk = static_cast<DWORD>(
+                std::min<std::size_t>(bytes.size() - offset, 1024 * 1024));
+            DWORD read = 0;
+            if (ReadFile(file, bytes.data() + offset, chunk, &read, nullptr) == FALSE || read == 0) {
+                ok = false;
+                break;
+            }
+            offset += read;
+        }
+    }
+    CloseHandle(file);
+    return ok;
+}
+
+bool FileMatches(const fs::path& path, const PayloadFile& expected) {
+    std::vector<unsigned char> actual;
+    if (!ReadFileBytes(path.wstring(), actual)) {
+        return false;
+    }
+    if (actual.size() != expected.size) {
+        return false;
+    }
+    return actual.empty() ||
+           std::memcmp(actual.data(), expected.data, actual.size()) == 0;
+}
+
+bool DirectoryMatches(const fs::path& directory, const std::array<PayloadFile, 3>& files) {
+    for (const PayloadFile& file : files) {
+        if (!FileMatches(directory / file.name, file)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool WritePayloadFile(const fs::path& path, const PayloadFile& file, DWORD& errorCode) {
+    const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        errorCode = GetLastError();
+        return false;
+    }
+
+    const auto* bytes = static_cast<const unsigned char*>(file.data);
+    std::size_t offset = 0;
+    bool ok = true;
+    while (offset < file.size) {
+        const DWORD chunk = static_cast<DWORD>(
+            std::min<std::size_t>(file.size - offset, 1024 * 1024));
+        DWORD written = 0;
+        if (WriteFile(handle, bytes + offset, chunk, &written, nullptr) == FALSE || written == 0) {
+            ok = false;
+            break;
+        }
+        offset += written;
+    }
+    if (ok) {
+        ok = FlushFileBuffers(handle) != FALSE;
+    }
+    if (!ok) {
+        errorCode = GetLastError();
+    }
+    CloseHandle(handle);
+    return ok;
+}
+
+void RemovePayloadFiles(const fs::path& directory, const std::array<PayloadFile, 3>& files) {
+    std::error_code ignored;
+    for (const PayloadFile& file : files) {
+        fs::remove(directory / file.name, ignored);
+    }
+    fs::remove(directory, ignored);
+}
+
+bool IsPayloadDirectoryName(const std::wstring& name) {
+    if (name.rfind(L"tmp-", 0) == 0) {
+        return true;
+    }
+    if (name.size() != kSha256Bytes * 2) {
+        return false;
+    }
+    return std::all_of(name.begin(), name.end(), [](wchar_t character) {
+        return (character >= L'0' && character <= L'9') ||
+               (character >= L'a' && character <= L'f');
+    });
+}
+
+void CleanupOtherPayloadDirectories(const fs::path& runtimeDirectory, const std::wstring& keep) {
+    std::error_code enumerationError;
+    fs::directory_iterator iterator(runtimeDirectory, enumerationError);
+    const fs::directory_iterator end;
+    while (!enumerationError && iterator != end) {
+        const fs::directory_entry entry = *iterator;
+        iterator.increment(enumerationError);
+
+        std::error_code typeError;
+        if (!entry.is_directory(typeError) || typeError) {
+            continue;
+        }
+        const std::wstring name = entry.path().filename().wstring();
+        if (name == keep || !IsPayloadDirectoryName(name)) {
+            continue;
+        }
+        // Best effort: an older helper may still be exiting and hold its exe open.
+        std::error_code ignored;
+        fs::remove_all(entry.path(), ignored);
+    }
+}
+
+}  // namespace
+
+std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std::wstring* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (runtimeDirectory.empty()) {
+        SetError(error, L"温度运行时目录无效");
+        return {};
+    }
+
+    std::array<PayloadFile, 3> files{};
+    if (!LoadPayload(files, error)) {
+        return {};
+    }
+
+    std::wstring key;
+    if (!ComputePayloadKey(files, key)) {
+        SetError(error, L"无法计算温度辅助进程校验值");
+        return {};
+    }
+
+    const fs::path runtime(runtimeDirectory);
+    const fs::path finalDirectory = runtime / key;
+    if (DirectoryMatches(finalDirectory, files)) {
+        CleanupOtherPayloadDirectories(runtime, key);
+        return (finalDirectory / files[0].name).wstring();
+    }
+
+    std::error_code ec;
+    fs::create_directories(runtime, ec);
+    if (ec) {
+        SetError(error, ErrorWithCode(L"无法创建温度运行时目录", static_cast<DWORD>(ec.value())));
+        return {};
+    }
+
+    fs::path stagingDirectory;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        const std::wstring name = L"tmp-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                                  std::to_wstring(GetTickCount64()) + L"-" +
+                                  std::to_wstring(attempt);
+        const fs::path candidate = runtime / name;
+        std::error_code createError;
+        if (fs::create_directory(candidate, createError)) {
+            stagingDirectory = candidate;
+            break;
+        }
+        if (createError && createError.value() != ERROR_ALREADY_EXISTS) {
+            break;
+        }
+    }
+    if (stagingDirectory.empty()) {
+        SetError(error, L"无法创建温度辅助进程临时目录");
+        return {};
+    }
+
+    bool written = true;
+    DWORD writeError = 0;
+    for (const PayloadFile& file : files) {
+        if (!WritePayloadFile(stagingDirectory / file.name, file, writeError)) {
+            written = false;
+            break;
+        }
+    }
+    if (!written) {
+        std::error_code ignored;
+        fs::remove_all(stagingDirectory, ignored);
+        SetError(error, ErrorWithCode(L"无法写入温度辅助进程文件", writeError));
+        return {};
+    }
+
+    if (!DirectoryMatches(stagingDirectory, files)) {
+        std::error_code ignored;
+        fs::remove_all(stagingDirectory, ignored);
+        SetError(error, L"温度辅助进程写入后校验失败");
+        return {};
+    }
+
+    std::error_code renameError;
+    fs::rename(stagingDirectory, finalDirectory, renameError);
+    if (renameError) {
+        if (DirectoryMatches(finalDirectory, files)) {
+            std::error_code ignored;
+            fs::remove_all(stagingDirectory, ignored);
+        } else {
+            RemovePayloadFiles(finalDirectory, files);
+            renameError.clear();
+            fs::rename(stagingDirectory, finalDirectory, renameError);
+            if (renameError) {
+                std::error_code ignored;
+                fs::remove_all(stagingDirectory, ignored);
+                SetError(error, ErrorWithCode(L"无法准备温度辅助进程目录",
+                                              static_cast<DWORD>(renameError.value())));
+                return {};
+            }
+        }
+    }
+
+    if (!DirectoryMatches(finalDirectory, files)) {
+        SetError(error, L"温度辅助进程文件校验失败");
+        return {};
+    }
+
+    CleanupOtherPayloadDirectories(runtime, key);
+    return (finalDirectory / files[0].name).wstring();
+}
+
+std::wstring EnsureTemperaturePayload(std::wstring* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+
+    wchar_t localAppData[MAX_PATH]{};
+    const HRESULT result = SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE,
+                                            nullptr, SHGFP_TYPE_CURRENT, localAppData);
+    if (FAILED(result)) {
+        SetError(error, L"无法读取当前用户的本地应用数据目录");
+        return {};
+    }
+
+    std::wstring runtimeDirectory = localAppData;
+    runtimeDirectory += L"\\WindowsMonitor\\runtime";
+    return EnsureTemperaturePayload(runtimeDirectory, error);
+}
+
+}  // namespace wm

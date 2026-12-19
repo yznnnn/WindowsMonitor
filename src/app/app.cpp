@@ -9,6 +9,7 @@
 #include "app/win32_utils.h"
 #include "core/sampler.h"
 #include "core/temperature_client.h"
+#include "wm_version.h"
 
 #include <objidl.h>
 #include <gdiplus.h>
@@ -32,6 +33,7 @@ enum : UINT {
     kCommandTemperature = 1006,
     kCommandTemperatureElevated = 1007,
     kCommandTaskbarBar = 1008,
+    kCommandAbout = 1009,
 };
 
 constexpr wchar_t kMutexName[] = L"Local\\WindowsMonitor.SingleInstance";
@@ -476,6 +478,8 @@ void App::ShowContextMenu() {
     AppendMenuW(menu, MF_STRING | (IsAutostartEnabled() ? MF_CHECKED : MF_UNCHECKED),
                 kCommandAutostart, L"开机启动");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kCommandAbout, L"关于 WindowsMonitor");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCommandExit, L"退出");
 
     POINT cursor{};
@@ -528,6 +532,20 @@ void App::HandleMenuCommand(UINT command) {
         case kCommandTemperatureElevated:
             RestartTemperature(true);
             break;
+
+        case kCommandAbout: {
+            std::wstring text = L"WindowsMonitor ";
+            text += wm::kVersion;
+            if (std::wstring(wm::kBuildCommit) != L"unknown") {
+                text += L"（";
+                text += wm::kBuildCommit;
+                text += L"）";
+            }
+            text += L"\n\n低占用 Windows 托盘性能监控工具。";
+            MessageBoxW(window_, text.c_str(), L"关于 WindowsMonitor",
+                        MB_OK | MB_ICONINFORMATION);
+            break;
+        }
 
         default:
             break;

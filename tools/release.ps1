@@ -1,0 +1,228 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+Build, verify, and stage a local WindowsMonitor release artifact.
+
+.DESCRIPTION
+The repository-root VERSION file is the source of truth. By default this script
+requires a clean working tree and a v<VERSION> tag at HEAD. For iterating on the
+release pipeline locally, -AllowDirty skips those two release-only checks and
+records dirty=true in the provenance file.
+
+The build toolchain is w64devkit (cmake, ninja, g++ and objdump) on PATH.
+#>
+[CmdletBinding()]
+param(
+    [string]$BuildDir,
+    [string]$DistDir,
+    [switch]$AllowDirty,
+    [switch]$SkipTests
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($BuildDir)) {
+    $BuildDir = Join-Path $root 'build-release'
+}
+if ([string]::IsNullOrWhiteSpace($DistDir)) {
+    $DistDir = Join-Path $root 'dist'
+}
+Set-Location -LiteralPath $root
+$BuildDir = [IO.Path]::GetFullPath($BuildDir)
+$DistDir = [IO.Path]::GetFullPath($DistDir)
+
+$version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
+$versionMatch = [regex]::Match($version, '^(?<major>[0-9]+)\.(?<minor>[0-9]+)\.(?<patch>[0-9]+)(?:-[0-9A-Za-z.-]+)?$')
+if (-not $versionMatch.Success) {
+    throw "VERSION must contain a semantic version such as 0.2.0 or 0.2.0-rc.1; got '$version'"
+}
+$expectedFileVersion = "$($versionMatch.Groups['major'].Value).$($versionMatch.Groups['minor'].Value).$($versionMatch.Groups['patch'].Value).0"
+
+foreach ($toolName in @('cmake', 'ninja', 'ctest', 'objdump', 'g++', 'git')) {
+    if (-not (Get-Command $toolName -ErrorAction SilentlyContinue)) {
+        throw "$toolName was not found in PATH. Prepend the w64devkit bin directory to PATH, for example: `$env:Path = 'D:\Tools\WindowsMonitor-toolchain\w64devkit\bin;' + `$env:Path"
+    }
+}
+
+$tag = "v$version"
+$headTags = @(& git tag --points-at HEAD)
+$dirtyBefore = @(& git status --porcelain)
+if ($LASTEXITCODE -ne 0) {
+    throw 'git status failed; is this a Git working tree?'
+}
+if (-not $AllowDirty) {
+    if ($dirtyBefore.Count -gt 0) {
+        throw "The working tree is not clean. Commit all changes and tag the commit $tag, or use -AllowDirty for a local verification build."
+    }
+    if ($headTags -notcontains $tag) {
+        throw "HEAD is not tagged $tag. Tag the release commit first (for example: git tag -a $tag -m 'WindowsMonitor $version'), or use -AllowDirty for a local verification build."
+    }
+} else {
+    Write-Warning "-AllowDirty: skipping the clean-tree and $tag tag checks; this is a local verification build, not a formal release."
+}
+
+Write-Host "Configuring WindowsMonitor $version ..."
+& cmake -S $root -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release -DWM_REQUIRE_SENSORHOST=ON
+if ($LASTEXITCODE -ne 0) {
+    throw "CMake configure failed with exit code $LASTEXITCODE."
+}
+
+Write-Host 'Building Release ...'
+& cmake --build $BuildDir --parallel
+if ($LASTEXITCODE -ne 0) {
+    throw "Build failed with exit code $LASTEXITCODE."
+}
+
+if (-not $SkipTests) {
+    Write-Host 'Running tests ...'
+    & ctest --test-dir $BuildDir --output-on-failure
+    if ($LASTEXITCODE -ne 0) {
+        throw "Tests failed with exit code $LASTEXITCODE."
+    }
+}
+
+$exePath = Join-Path $BuildDir 'bin\WindowsMonitor.exe'
+if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+    throw "The build did not produce $exePath"
+}
+
+$versionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exePath)
+if ($versionInfo.FileVersion -ne $expectedFileVersion) {
+    throw "FileVersion mismatch: expected $expectedFileVersion, got $($versionInfo.FileVersion)"
+}
+if ($versionInfo.ProductVersion -ne $version) {
+    throw "ProductVersion mismatch: expected $version, got $($versionInfo.ProductVersion)"
+}
+if ($versionInfo.OriginalFilename -ne 'WindowsMonitor.exe') {
+    throw "Unexpected OriginalFilename in version resource: $($versionInfo.OriginalFilename)"
+}
+Write-Host "Version resource verified: FileVersion $expectedFileVersion, ProductVersion $version"
+
+$objdumpOutput = & objdump -p $exePath
+if ($LASTEXITCODE -ne 0) {
+    throw 'objdump failed while inspecting the executable imports.'
+}
+$imports = @(
+    foreach ($line in $objdumpOutput) {
+        if ("$line" -match 'DLL Name:\s*(\S+)') {
+            $Matches[1]
+        }
+    }
+)
+$imports = @($imports | Sort-Object -Unique)
+if ($imports.Count -eq 0) {
+    throw 'No DLL imports were found; the import check cannot confirm that the artifact is self-contained.'
+}
+$system32 = Join-Path $env:SystemRoot 'System32'
+foreach ($dll in $imports) {
+    if (-not (Test-Path -LiteralPath (Join-Path $system32 $dll) -PathType Leaf)) {
+        throw "Non-system dependency found: $dll. The release must only import Windows system DLLs."
+    }
+}
+Write-Host "Import check passed: $($imports.Count) Windows system DLLs, no bundled runtime dependencies."
+
+function Invoke-WindowsMonitorCli {
+    param(
+        [Parameter(Mandatory = $true)][string]$Executable,
+        [Parameter(Mandatory = $true)][string]$Argument,
+        [Parameter(Mandatory = $true)][string]$OutputPath
+    )
+    $errorPath = $OutputPath + '.stderr'
+    $process = Start-Process -FilePath $Executable -ArgumentList $Argument -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $OutputPath -RedirectStandardError $errorPath
+    if ($process.ExitCode -ne 0) {
+        $errorText = ''
+        if (Test-Path -LiteralPath $errorPath) {
+            $errorText = Get-Content -LiteralPath $errorPath -Raw
+        }
+        throw "WindowsMonitor $Argument failed with exit code $($process.ExitCode). $errorText"
+    }
+    if (Test-Path -LiteralPath $errorPath) {
+        Remove-Item -LiteralPath $errorPath -Force
+    }
+    return (Get-Content -LiteralPath $OutputPath -Raw)
+}
+
+# Copy only the executable into an otherwise empty directory. This is the
+# executable form of the single-file contract: --version and payload extraction
+# must both work without any sibling files.
+$smokeRoot = Join-Path ([IO.Path]::GetTempPath()) ('WindowsMonitor-release-' + [Guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $smokeRoot -Force | Out-Null
+    $smokeExe = Join-Path $smokeRoot 'WindowsMonitor.exe'
+    Copy-Item -LiteralPath $exePath -Destination $smokeExe
+
+    $versionText = (Invoke-WindowsMonitorCli -Executable $smokeExe -Argument '--version' -OutputPath (Join-Path $smokeRoot 'version.txt')).Trim()
+    if ($versionText -ne "WindowsMonitor $version") {
+        throw "Unexpected --version output: '$versionText'"
+    }
+
+    $helperPath = (Invoke-WindowsMonitorCli -Executable $smokeExe -Argument '--prepare-temperature' -OutputPath (Join-Path $smokeRoot 'temperature.txt')).Trim()
+    if ([string]::IsNullOrWhiteSpace($helperPath) -or -not (Test-Path -LiteralPath $helperPath -PathType Leaf)) {
+        throw "The embedded temperature helper was not extracted correctly: '$helperPath'"
+    }
+    $payloadDirectory = Split-Path -Parent $helperPath
+    foreach ($payloadName in @('WindowsMonitor.SensorHost.exe', 'LibreHardwareMonitorLib.dll', 'HidSharp.dll')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $payloadDirectory $payloadName) -PathType Leaf)) {
+            throw "The extracted temperature payload is missing $payloadName"
+        }
+    }
+    Write-Host "Single-file smoke test passed: embedded temperature payload extracted to $helperPath"
+} finally {
+    if (Test-Path -LiteralPath $smokeRoot) {
+        Remove-Item -LiteralPath $smokeRoot -Recurse -Force
+    }
+}
+
+New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
+$artifactName = "WindowsMonitor-$version-win-x64.exe"
+$artifactPath = Join-Path $DistDir $artifactName
+Copy-Item -LiteralPath $exePath -Destination $artifactPath -Force
+
+$artifactSha256 = (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$checksumLines = @(
+    foreach ($releaseExe in @(Get-ChildItem -LiteralPath $DistDir -File -Filter 'WindowsMonitor-*-win-x64.exe' | Sort-Object Name)) {
+        $hash = (Get-FileHash -LiteralPath $releaseExe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $($releaseExe.Name)"
+    }
+)
+$checksumPath = Join-Path $DistDir 'SHA256SUMS'
+[IO.File]::WriteAllText($checksumPath, (($checksumLines -join "`n") + "`n"), [Text.Encoding]::ASCII)
+
+$headCommit = (& git rev-parse HEAD).Trim()
+$dirtyAtEnd = @(& git status --porcelain).Count -gt 0
+$tagsAtEnd = @(& git tag --points-at HEAD)
+$tagValue = $null
+if ($tagsAtEnd -contains $tag) {
+    $tagValue = $tag
+}
+$compilerLine = (& g++ --version | Select-Object -First 1)
+$cmakeLine = (& cmake --version | Select-Object -First 1)
+$metadata = [ordered]@{
+    product = 'WindowsMonitor'
+    version = $version
+    file = $artifactName
+    target = 'windows-x64'
+    sizeBytes = (Get-Item -LiteralPath $artifactPath).Length
+    sha256 = $artifactSha256
+    commit = $headCommit
+    tag = $tagValue
+    dirty = $dirtyAtEnd
+    builtAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    compiler = "$compilerLine".Trim()
+    cmake = "$cmakeLine".Trim()
+    imports = $imports
+}
+$metadataPath = Join-Path $DistDir "WindowsMonitor-$version-win-x64.release.json"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[IO.File]::WriteAllText($metadataPath, (($metadata | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
+
+Write-Host ''
+Write-Host "Release artifact: $artifactPath"
+Write-Host "SHA-256:         $artifactSha256"
+Write-Host "Checksums:       $checksumPath"
+Write-Host "Metadata:        $metadataPath"
+if ($dirtyAtEnd) {
+    Write-Warning 'The artifact was built from a dirty working tree and is not a formal release.'
+}

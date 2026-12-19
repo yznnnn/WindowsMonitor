@@ -1,6 +1,35 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(WindowsMonitor VERSION 0.1.0 LANGUAGES CXX)
+# The repository-root VERSION file is the single source of truth for the
+# product version. It carries the full SemVer string; the numeric prefix is
+# what CMake's project() and the Windows FILEVERSION fields can represent.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" WM_VERSION_FILE)
+string(STRIP "${WM_VERSION_FILE}" WM_VERSION)
+if(NOT WM_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$")
+  message(FATAL_ERROR
+    "VERSION must contain a semantic version such as 0.2.0 or 0.2.0-rc.1; got '${WM_VERSION}'")
+endif()
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" WM_VERSION_BASE "${WM_VERSION}")
+string(REPLACE "." ";" _wm_version_parts "${WM_VERSION_BASE}")
+list(GET _wm_version_parts 0 WM_VERSION_MAJOR)
+list(GET _wm_version_parts 1 WM_VERSION_MINOR)
+list(GET _wm_version_parts 2 WM_VERSION_PATCH)
+foreach(_wm_part WM_VERSION_MAJOR WM_VERSION_MINOR WM_VERSION_PATCH)
+  if(${_wm_part} GREATER 65535)
+    message(FATAL_ERROR "VERSION component ${_wm_part} does not fit a 16-bit Windows version field")
+  endif()
+endforeach()
+if("${WM_VERSION}" MATCHES "-")
+  set(WM_VERSION_FILEFLAGS "0x1L")  # VS_FF_PRERELEASE
+else()
+  set(WM_VERSION_FILEFLAGS "0x0L")
+endif()
+set(WM_VERSION_COMMA "${WM_VERSION_MAJOR},${WM_VERSION_MINOR},${WM_VERSION_PATCH},0")
+set(WM_VERSION_FOUR_PART "${WM_VERSION_MAJOR}.${WM_VERSION_MINOR}.${WM_VERSION_PATCH}.0")
+
+project(WindowsMonitor VERSION ${WM_VERSION_BASE} LANGUAGES CXX)
 
 if(MSVC)
   # The tray app should not require the Visual C++ redistributable.
@@ -29,14 +58,48 @@ if(NOT WIN32)
   message(FATAL_ERROR "WindowsMonitor is a Windows-only project.")
 endif()
 
+enable_language(RC)
+
+# A display-only commit identifier. It is not part of the semver precedence.
+find_package(Git QUIET)
+set(WM_GIT_COMMIT "unknown")
+if(GIT_FOUND)
+  execute_process(
+    COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    OUTPUT_VARIABLE WM_GIT_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+    RESULT_VARIABLE _wm_git_result)
+  if(NOT _wm_git_result EQUAL 0 OR WM_GIT_COMMIT STREQUAL "")
+    set(WM_GIT_COMMIT "unknown")
+  endif()
+endif()
+
+set(WM_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${WM_GENERATED_DIR}")
+configure_file("${CMAKE_SOURCE_DIR}/cmake/wm_version.h.in"
+               "${WM_GENERATED_DIR}/wm_version.h" @ONLY)
+
+# Version metadata, application manifest and embedded temperature payload.
+configure_file("${CMAKE_SOURCE_DIR}/resources/WindowsMonitor.manifest.in"
+               "${WM_GENERATED_DIR}/WindowsMonitor.manifest" @ONLY)
+file(TO_CMAKE_PATH "${WM_GENERATED_DIR}/WindowsMonitor.manifest" WM_MANIFEST_RC_PATH)
+configure_file("${CMAKE_SOURCE_DIR}/cmake/windows_version.rc.in"
+               "${WM_GENERATED_DIR}/windowsmonitor_version.rc" @ONLY)
+set(WM_VERSION_RESOURCE "${WM_GENERATED_DIR}/windowsmonitor_version.rc")
+set_property(SOURCE "${WM_VERSION_RESOURCE}" APPEND PROPERTY
+             OBJECT_DEPENDS "${WM_GENERATED_DIR}/WindowsMonitor.manifest")
+
 add_library(wm_core STATIC
   src/core/details.cpp
   src/core/metrics.cpp
   src/core/network.cpp
   src/core/sampler.cpp
   src/core/temperature_client.cpp
+  src/core/temperature_payload.cpp
 )
-target_include_directories(wm_core PUBLIC src)
+target_include_directories(wm_core PUBLIC src "${WM_GENERATED_DIR}")
 target_compile_definitions(wm_core PUBLIC
   UNICODE
   _UNICODE
@@ -46,7 +109,7 @@ target_compile_definitions(wm_core PUBLIC
   _WIN32_WINNT=0x0A00
   PSAPI_VERSION=1
 )
-target_link_libraries(wm_core PUBLIC psapi pdh dxgi ole32 shell32 iphlpapi ws2_32 setupapi)
+target_link_libraries(wm_core PUBLIC psapi pdh dxgi ole32 shell32 iphlpapi ws2_32 setupapi bcrypt)
 
 if(MSVC)
   target_compile_options(wm_core PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
@@ -67,6 +130,7 @@ add_executable(WindowsMonitor WIN32
   src/app/settings.cpp
   src/app/autostart.cpp
   src/app/win32_utils.cpp
+  "${WM_VERSION_RESOURCE}"
 )
 target_link_libraries(WindowsMonitor PRIVATE
   wm_core
@@ -85,6 +149,8 @@ if(MSVC)
 else()
   target_compile_options(WindowsMonitor PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
   target_compile_options(WindowsMonitor PRIVATE $<$<CONFIG:Release>:-O3>)
+  # The MinGW linker otherwise keeps a COFF symbol table in the release exe.
+  target_link_options(WindowsMonitor PRIVATE $<$<CONFIG:Release>:-s>)
 endif()
 
 include(CTest)
@@ -98,6 +164,9 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME wm_tests COMMAND wm_tests)
 endif()
+
+option(WM_REQUIRE_SENSORHOST
+       "Fail configure if the optional temperature helper cannot be built and embedded" OFF)
 
 option(WM_BUILD_PROBE "Build the console diagnostics probe" ON)
 if(WM_BUILD_PROBE)
@@ -188,24 +257,36 @@ if(EXISTS "${WM_SENSORHOST_CSC}")
   if(TARGET wm_temp_probe)
     add_dependencies(wm_temp_probe sensorhost)
   endif()
-  foreach(_target WindowsMonitor wm_temp_probe)
-    if(TARGET ${_target})
-      add_custom_command(
-        TARGET ${_target} POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-          "${WM_SENSORHOST_EXE}"
-          "$<TARGET_FILE_DIR:${_target}>/WindowsMonitor.SensorHost.exe"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-          "${WM_SENSORHOST_BUILD_DIR}/LibreHardwareMonitorLib.dll"
-          "$<TARGET_FILE_DIR:${_target}>/LibreHardwareMonitorLib.dll"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-          "${WM_SENSORHOST_BUILD_DIR}/HidSharp.dll"
-          "$<TARGET_FILE_DIR:${_target}>/HidSharp.dll"
-        COMMENT "Copying SensorHost next to ${_target}"
-        VERBATIM
-      )
-    endif()
-  endforeach()
+  if(TARGET wm_tests)
+    add_dependencies(wm_tests sensorhost)
+  endif()
+
+  # The release artifact is one executable: the temperature helper and its two
+  # managed dependencies are embedded as RCDATA and extracted only on demand.
+  file(TO_CMAKE_PATH "${WM_SENSORHOST_EXE}" WM_SENSORHOST_PAYLOAD_RC)
+  file(TO_CMAKE_PATH "${WM_SENSORHOST_BUILD_DIR}/LibreHardwareMonitorLib.dll"
+       WM_LHM_PAYLOAD_RC)
+  file(TO_CMAKE_PATH "${WM_SENSORHOST_BUILD_DIR}/HidSharp.dll" WM_HIDSHARP_PAYLOAD_RC)
+  configure_file("${CMAKE_SOURCE_DIR}/cmake/temperature_payload.rc.in"
+                 "${WM_GENERATED_DIR}/temperature_payload.rc" @ONLY)
+  set(WM_PAYLOAD_RESOURCE "${WM_GENERATED_DIR}/temperature_payload.rc")
+  set_property(SOURCE "${WM_PAYLOAD_RESOURCE}" APPEND PROPERTY
+               OBJECT_DEPENDS
+               "${WM_SENSORHOST_EXE};${WM_SENSORHOST_BUILD_DIR}/LibreHardwareMonitorLib.dll;${WM_SENSORHOST_BUILD_DIR}/HidSharp.dll")
+  target_sources(WindowsMonitor PRIVATE "${WM_PAYLOAD_RESOURCE}")
+  if(TARGET wm_temp_probe)
+    target_sources(wm_temp_probe PRIVATE "${WM_PAYLOAD_RESOURCE}")
+  endif()
+  if(TARGET wm_tests)
+    target_sources(wm_tests PRIVATE "${WM_PAYLOAD_RESOURCE}")
+    target_compile_definitions(wm_tests PRIVATE WM_HAVE_EMBEDDED_SENSORHOST=1)
+  endif()
+elseif(WM_REQUIRE_SENSORHOST)
+  message(FATAL_ERROR
+    "WM_REQUIRE_SENSORHOST=ON, but the .NET Framework C# compiler was not found at "
+    "${WM_SENSORHOST_CSC}; the temperature helper cannot be embedded")
 else()
-  message(WARNING "C# compiler not found; WindowsMonitor.SensorHost will not be built")
+  message(WARNING
+    "C# compiler not found; WindowsMonitor.SensorHost will not be embedded "
+    "(set WM_REQUIRE_SENSORHOST=ON to make this a configure error)")
 endif()

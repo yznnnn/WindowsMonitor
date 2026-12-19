@@ -1,0 +1,10 @@
+#pragma once
+
+namespace wm {
+
+// Generated from the repository-root VERSION file. Do not edit the build copy.
+inline constexpr wchar_t kVersion[] = L"@WM_VERSION@";
+inline constexpr wchar_t kVersionBase[] = L"@WM_VERSION_BASE@";
+inline constexpr wchar_t kBuildCommit[] = L"@WM_GIT_COMMIT@";
+
+}  // namespace wm

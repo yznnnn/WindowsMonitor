@@ -1,6 +1,7 @@
 #include "app/flyout.h"
 
 #include "app/win32_utils.h"
+#include "wm_version.h"
 
 #include <objidl.h>
 #include <gdiplus.h>
@@ -569,7 +570,8 @@ void Flyout::Paint(HDC dc) {
     const float right = static_cast<float>(width) - margin;
 
     DrawLeft(graphics, L"WindowsMonitor", titleFont, textBrush, margin, px(12));
-    DrawRight(graphics, L"1 Hz", smallFont, faintBrush, right, px(16), px(20));
+    DrawRight(graphics, std::wstring(L"v") + wm::kVersion + L" · 1 Hz", smallFont, faintBrush,
+              right, px(16), px(20));
 
     // CPU summary.
     DrawLeft(graphics, L"CPU", bodyFont, mutedBrush, margin, px(48));

@@ -1,5 +1,7 @@
 #include "core/temperature_client.h"
 
+#include "core/temperature_payload.h"
+
 #include <shellapi.h>
 
 #include <algorithm>
@@ -42,35 +44,10 @@ std::vector<std::string> SplitTabs(const std::string& line) {
     return fields;
 }
 
-std::wstring ModuleDirectory() {
-    std::wstring path(MAX_PATH, L'\0');
-    for (;;) {
-        const DWORD length =
-            GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-        if (length == 0) {
-            return {};
-        }
-        if (length < path.size() - 1) {
-            path.resize(length);
-            break;
-        }
-        path.resize(path.size() * 2);
-    }
-    const std::size_t slash = path.find_last_of(L"\\/");
-    if (slash == std::wstring::npos) {
-        return {};
-    }
-    return path.substr(0, slash + 1);
-}
-
 }  // namespace
 
 TemperatureClient::~TemperatureClient() {
     Stop();
-}
-
-std::wstring TemperatureClient::HelperPath() {
-    return ModuleDirectory() + L"WindowsMonitor.SensorHost.exe";
 }
 
 bool TemperatureClient::IsRunning() const {
@@ -92,6 +69,14 @@ bool TemperatureClient::Start(bool elevate) {
         state_ = TemperatureState{};
         state_.status = L"正在启动温度辅助进程…";
         pending_.clear();
+    }
+
+    std::wstring payloadError;
+    const std::wstring helper = EnsureTemperaturePayload(&payloadError);
+    if (helper.empty()) {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        state_.status = payloadError.empty() ? L"无法准备温度辅助进程" : payloadError;
+        return false;
     }
 
     stopRequested_.store(false, std::memory_order_release);
@@ -126,7 +111,6 @@ bool TemperatureClient::Start(bool elevate) {
     running_.store(true, std::memory_order_release);
     thread_ = std::thread(&TemperatureClient::ReaderLoop, this);
 
-    const std::wstring helper = HelperPath();
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof(info);
     info.fMask = SEE_MASK_NOCLOSEPROCESS;
@@ -144,7 +128,7 @@ bool TemperatureClient::Start(bool elevate) {
         if (error == ERROR_CANCELLED) {
             state_.status = L"温度监控需要管理员授权（已取消）";
         } else if (error == ERROR_FILE_NOT_FOUND) {
-            state_.status = L"未找到 WindowsMonitor.SensorHost.exe";
+            state_.status = L"未找到温度辅助进程（可能被安全软件删除）";
         } else {
             wchar_t buffer[96]{};
             swprintf_s(buffer, _countof(buffer), L"无法启动温度辅助进程（错误 %lu）",

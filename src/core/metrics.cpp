@@ -55,7 +55,8 @@ bool ComputeNetworkRate(std::uint64_t previousReceive, std::uint64_t previousTra
 }
 
 NetworkRateSummary AggregateNetworkRates(const std::vector<NetworkInterfaceSample>& networks) {
-    NetworkRateSummary summary;
+    NetworkRateSummary all;
+    NetworkRateSummary hardware;
     for (const NetworkInterfaceSample& network : networks) {
         if (!network.connected || !network.ratesValid ||
             !std::isfinite(network.receiveBytesPerSecond) ||
@@ -63,11 +64,20 @@ NetworkRateSummary AggregateNetworkRates(const std::vector<NetworkInterfaceSampl
             network.receiveBytesPerSecond < 0.0 || network.transmitBytesPerSecond < 0.0) {
             continue;
         }
-        summary.valid = true;
-        summary.receiveBytesPerSecond += network.receiveBytesPerSecond;
-        summary.transmitBytesPerSecond += network.transmitBytesPerSecond;
+        all.valid = true;
+        all.receiveBytesPerSecond += network.receiveBytesPerSecond;
+        all.transmitBytesPerSecond += network.transmitBytesPerSecond;
+        if (network.hardware) {
+            hardware.valid = true;
+            hardware.receiveBytesPerSecond += network.receiveBytesPerSecond;
+            hardware.transmitBytesPerSecond += network.transmitBytesPerSecond;
+        }
     }
-    return summary;
+    // Prefer physical adapters. VPN tunnels and virtual switches see traffic
+    // that the physical adapter underneath also counts; summing both would
+    // report the same bytes twice. Machines without a connected hardware
+    // adapter (for example a VM) fall back to all connected adapters.
+    return hardware.valid ? hardware : all;
 }
 
 }  // namespace wm

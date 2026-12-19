@@ -118,6 +118,17 @@ if(WM_BUILD_PROBE)
   endif()
 endif()
 
+option(WM_BUILD_CALIBRATION "Build the wm_calibrate calibration harness" ON)
+if(WM_BUILD_CALIBRATION)
+  add_executable(wm_calibrate tools/calibrate.cpp)
+  target_link_libraries(wm_calibrate PRIVATE wm_core d3d11 dxgi d3dcompiler winmm)
+  if(MSVC)
+    target_compile_options(wm_calibrate PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+  else()
+    target_compile_options(wm_calibrate PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+endif()
+
 # Optional temperature helper. It is a small .NET Framework executable because
 # LibreHardwareMonitorLib exposes the sensor access needed for CPU/GPU
 # temperatures. The main application stays native and never loads these DLLs.
@@ -126,12 +137,26 @@ if(EXISTS "${WM_SENSORHOST_CSC}")
   get_filename_component(WM_SENSORHOST_CSC_DIR "${WM_SENSORHOST_CSC}" DIRECTORY)
   set(WM_SENSORHOST_BUILD_DIR "${CMAKE_BINARY_DIR}/sensorhost")
   set(WM_SENSORHOST_EXE "${WM_SENSORHOST_BUILD_DIR}/WindowsMonitor.SensorHost.exe")
-  # csc.exe misparses forward-slash source paths, so pass native Windows paths.
-  file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}/sensorhost/SensorHost.cs" WM_SENSORHOST_SOURCE_NATIVE)
-  file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/LibreHardwareMonitorLib.dll" WM_SENSORHOST_LHM_NATIVE)
-  file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/HidSharp.dll" WM_SENSORHOST_HID_NATIVE)
-  file(TO_NATIVE_PATH "${WM_SENSORHOST_CSC_DIR}/System.Management.dll" WM_SENSORHOST_SM_NATIVE)
-  file(TO_NATIVE_PATH "${WM_SENSORHOST_EXE}" WM_SENSORHOST_EXE_NATIVE)
+  # csc.exe misparses forward-slash source paths, and the Makefile
+  # generators rewrite command-line paths to forward slashes. Pass a
+  # response file with native paths instead.
+  string(REPLACE "/" "\\" WM_SENSORHOST_SOURCE_RSP "${CMAKE_SOURCE_DIR}/sensorhost/SensorHost.cs")
+  string(REPLACE "/" "\\" WM_SENSORHOST_LHM_RSP "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/LibreHardwareMonitorLib.dll")
+  string(REPLACE "/" "\\" WM_SENSORHOST_HID_RSP "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/HidSharp.dll")
+  string(REPLACE "/" "\\" WM_SENSORHOST_SM_RSP "${WM_SENSORHOST_CSC_DIR}/System.Management.dll")
+  string(REPLACE "/" "\\" WM_SENSORHOST_EXE_RSP "${WM_SENSORHOST_EXE}")
+  set(WM_SENSORHOST_RSP "${WM_SENSORHOST_BUILD_DIR}/SensorHost.rsp")
+  file(WRITE "${WM_SENSORHOST_RSP}"
+    "/nologo\n"
+    "/target:winexe\n"
+    "/platform:x64\n"
+    "/optimize+\n"
+    "/r:${WM_SENSORHOST_LHM_RSP}\n"
+    "/r:${WM_SENSORHOST_HID_RSP}\n"
+    "/r:${WM_SENSORHOST_SM_RSP}\n"
+    "/out:${WM_SENSORHOST_EXE_RSP}\n"
+    "${WM_SENSORHOST_SOURCE_RSP}\n"
+  )
   file(MAKE_DIRECTORY "${WM_SENSORHOST_BUILD_DIR}")
   configure_file(
     "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/LibreHardwareMonitorLib.dll"
@@ -145,17 +170,16 @@ if(EXISTS "${WM_SENSORHOST_CSC}")
   )
   add_custom_command(
     OUTPUT "${WM_SENSORHOST_EXE}"
-    COMMAND "${WM_SENSORHOST_CSC}"
-      /nologo /target:winexe /platform:x64 /optimize+
-      "/r:${WM_SENSORHOST_LHM_NATIVE}"
-      "/r:${WM_SENSORHOST_HID_NATIVE}"
-      "/r:${WM_SENSORHOST_SM_NATIVE}"
-      "/out:${WM_SENSORHOST_EXE_NATIVE}"
-      "${WM_SENSORHOST_SOURCE_NATIVE}"
+    # csc.exe misparses forward-slash source paths, and the Makefile
+    # generators rewrite command-line paths to forward slashes. Pass a
+    # response file with native paths instead.
+    COMMAND "${WM_SENSORHOST_CSC}" "@SensorHost.rsp"
+    WORKING_DIRECTORY "${WM_SENSORHOST_BUILD_DIR}"
     DEPENDS
       "${CMAKE_SOURCE_DIR}/sensorhost/SensorHost.cs"
       "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/LibreHardwareMonitorLib.dll"
       "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/HidSharp.dll"
+      "${WM_SENSORHOST_RSP}"
     COMMENT "Compiling WindowsMonitor.SensorHost"
     VERBATIM
   )

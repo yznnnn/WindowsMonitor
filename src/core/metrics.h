@@ -55,6 +55,9 @@ struct NetworkInterfaceSample {
     std::vector<std::wstring> ipv4Addresses;
     std::vector<std::wstring> ipv6Addresses;
     bool connected = false;
+    // True for a physical NIC. Tunnel and virtual-switch adapters carry
+    // traffic that is also seen by the physical adapter underneath them.
+    bool hardware = false;
     bool ratesValid = false;
     double receiveBytesPerSecond = 0.0;
     double transmitBytesPerSecond = 0.0;
@@ -80,6 +83,12 @@ struct TemperatureReading {
 };
 
 struct Snapshot {
+    // Monotonic per-sampler sample number and the QueryPerformanceCounter
+    // timestamp at which this snapshot was taken. The UI ignores both; they
+    // let the calibration tools detect new samples and align them with
+    // external measurements without relying on wall-clock time.
+    std::uint64_t sequence = 0;
+    std::uint64_t qpc = 0;
     CpuSample cpu;
     MemorySample memory;
     SelfSample self;

@@ -161,6 +161,7 @@ void Sampler::Run() {
 
 Snapshot Sampler::TakeSample(State& state, bool resetBaselines) {
     Snapshot snapshot;
+    snapshot.sequence = ++state.sequence;
 
     if (resetBaselines) {
         state.hasCpuBaseline = false;
@@ -211,6 +212,7 @@ Snapshot Sampler::TakeSample(State& state, bool resetBaselines) {
     FILETIME selfKernel{};
     FILETIME selfUser{};
     const std::uint64_t qpc = QueryQpc();
+    snapshot.qpc = qpc;
     if (GetProcessTimes(GetCurrentProcess(), &creation, &exit, &selfKernel, &selfUser)) {
         const std::uint64_t kernelTicks = FileTimeToUint64(selfKernel);
         const std::uint64_t userTicks = FileTimeToUint64(selfUser);

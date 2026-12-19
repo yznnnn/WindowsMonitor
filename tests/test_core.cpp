@@ -142,6 +142,41 @@ void TestAggregateNetworkRates() {
            "an empty adapter list should not produce a zero rate");
 }
 
+void TestAggregateNetworkRatesPrefersHardware() {
+    std::vector<wm::NetworkInterfaceSample> networks(3);
+    networks[0].connected = true;
+    networks[0].ratesValid = true;
+    networks[0].hardware = true;
+    networks[0].receiveBytesPerSecond = 1000.0;
+    networks[0].transmitBytesPerSecond = 100.0;
+    // A tunnel mirrors the same bytes at the physical adapter underneath.
+    networks[1].connected = true;
+    networks[1].ratesValid = true;
+    networks[1].receiveBytesPerSecond = 900.0;
+    networks[1].transmitBytesPerSecond = 90.0;
+    networks[2].connected = true;
+    networks[2].ratesValid = true;
+    networks[2].receiveBytesPerSecond = 50.0;
+    networks[2].transmitBytesPerSecond = 5.0;
+
+    const wm::NetworkRateSummary physical = wm::AggregateNetworkRates(networks);
+    Expect(physical.valid, "a connected physical adapter should aggregate");
+    Expect(NearlyEqual(physical.receiveBytesPerSecond, 1000.0),
+           "aggregate should not double count tunnel traffic");
+    Expect(NearlyEqual(physical.transmitBytesPerSecond, 100.0),
+           "aggregate transmit should not double count tunnel traffic");
+
+    // With no hardware adapter (for example a VM) the old all-adapter
+    // behaviour remains.
+    networks[0].hardware = false;
+    const wm::NetworkRateSummary virtualOnly = wm::AggregateNetworkRates(networks);
+    Expect(virtualOnly.valid, "virtual-only machines should still aggregate");
+    Expect(NearlyEqual(virtualOnly.receiveBytesPerSecond, 1950.0),
+           "virtual-only fallback should sum all valid connected adapters");
+    Expect(NearlyEqual(virtualOnly.transmitBytesPerSecond, 195.0),
+           "virtual-only fallback should sum transmit rates");
+}
+
 void TestLatestValue() {
     wm::LatestValue<int> buffer;
     for (int i = 1; i <= 100; ++i) {
@@ -201,6 +236,7 @@ int main() {
     TestMemoryUsage();
     TestNetworkRate();
     TestAggregateNetworkRates();
+    TestAggregateNetworkRatesPrefersHardware();
     TestLatestValue();
     TestGpuLuidParsing();
 

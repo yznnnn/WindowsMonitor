@@ -166,6 +166,7 @@ NetworkSample NetworkCollector::Sample(bool active) {
 
         nic.connected = row.OperStatus == IfOperStatusUp &&
                         row.MediaConnectState == MediaConnectStateConnected;
+        nic.hardware = row.InterfaceAndOperStatusFlags.HardwareInterface != 0;
         if (nic.connected && qpcOk) {
             const auto previous = baselines_.find(nic.luid);
             if (previous != baselines_.end() && qpc > previous->second.qpc) {

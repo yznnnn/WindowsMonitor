@@ -42,6 +42,7 @@ private:
         std::uint64_t previousSelfUser = 0;
         std::uint64_t previousQpc = 0;
         bool detailsSampled = false;
+        std::uint64_t sequence = 0;
     };
 
     void Run();

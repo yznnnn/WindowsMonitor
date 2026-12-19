@@ -3,6 +3,7 @@
 #include "core/details.h"
 #include "core/metrics.h"
 #include "core/latest_value.h"
+#include "core/network.h"
 
 #include <windows.h>
 
@@ -28,6 +29,7 @@ public:
     void SetUserPaused(bool paused);
     void SetSessionSuspended(bool suspended);
     void SetDetailsActive(bool active);
+    void SetNetworkActive(bool active);
 
     Snapshot Latest() const;
 
@@ -55,7 +57,9 @@ private:
     std::atomic_bool userPaused_{false};
     std::atomic_bool sessionSuspended_{false};
     std::atomic_bool detailsActive_{false};
+    std::atomic_bool networkActive_{false};
     DetailsCollector details_;
+    NetworkCollector network_;
     mutable LatestValue<Snapshot> buffer_;
 };
 

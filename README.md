@@ -1,6 +1,6 @@
 # WindowsMonitor
 
-一个面向 Windows 10/11 的低占用托盘性能监控工具。原生 C++20 / Win32，1 Hz 采集 CPU、物理内存和 GPU；托盘图标、悬停提示、详情弹窗、迷你条、暂停、开机启动和自身资源监控均可用，另提供可选的温度辅助进程。
+一个面向 Windows 10/11 的低占用托盘性能监控工具。原生 C++20 / Win32，1 Hz 采集 CPU、物理内存、GPU 和每网卡实时网速；托盘图标、悬停提示、详情弹窗、迷你条、暂停、开机启动和自身资源监控均可用，另提供可选的温度辅助进程。
 
 ## 当前功能
 
@@ -8,11 +8,13 @@
 - 每核 CPU：PDH `Processor Information(*)\% Processor Time`，在详情弹窗或迷你条可见时采样
 - 物理内存：`GlobalMemoryStatusEx`
 - GPU：DXGI 枚举适配器，PDH `GPU Engine` 聚合占用率，`GPU Adapter Memory` 读取专用/共享显存
+- 每网卡实时网速与 IP：IP Helper `GetAdaptersAddresses` 获取 Windows 可见的网卡列表和首选 IPv4/IPv6 单播地址，`GetIfTable2` 按 LUID 读取 64 位收发字节计数，按实际采样间隔计算每张网卡的接收/发送速率；过滤层不重复统计
 - 可选温度：独立 `WindowsMonitor.SensorHost.exe`，通过 LibreHardwareMonitorLib 读取 CPU/GPU 温度，经命名管道发送给主程序
 - 托盘动态图标：环形进度显示 CPU 使用率
 - 悬停提示：CPU、内存和工具自身占用
 - 左键托盘图标：打开详情弹窗
 - 右键菜单：打开详情、暂停/继续刷新、开机启动、退出
+- 详情弹窗按网卡显示 IP 地址和实时接收/发送速率；断开的网卡显示“已断开”，已连接但没有分配到地址的网卡显示“无 IP 地址”
 - 迷你条：始终置顶、不抢焦点，显示 CPU、内存和 GPU 占用；可拖动、吸附屏幕边缘并记住位置
 - 单实例运行：第二次启动会唤起已有实例的详情弹窗
 - Explorer 重启后自动恢复托盘图标
@@ -71,6 +73,8 @@ ctest --test-dir build --output-on-failure
 
 温度监控默认关闭。右键托盘菜单勾选“温度监控”后，主程序会启动独立的 `WindowsMonitor.SensorHost.exe`。普通权限下可读取 GPU 温度；要读取 CPU 温度，请再选择“以管理员身份重启温度监控”并确认 UAC。辅助进程退出或主程序退出后管道关闭，辅助进程随之退出。温度会显示在详情弹窗和托盘悬停提示中。
 
+每网卡网速和 IP 地址只在详情弹窗可见时采样；只显示迷你条时不会额外采样网速。新出现的网卡、重新连接的网卡或计数器归零后会先重建基准，第一帧显示“采样中…”，下一帧才显示速率，避免把累计计数或重置误算成瞬时尖峰。IP 只显示 DAD 状态为 Preferred 且仍在有效期内的地址；IPv6 链路本地地址附带 scope id（如 `%5`）。
+
 ## 资源实测
 
 当前构建机（i9-13900HX，32 逻辑核；Intel UHD + RTX 4060 Laptop）上的实测：
@@ -83,6 +87,8 @@ ctest --test-dir build --output-on-failure
 | 关闭详情后，10 秒 | < 0.1% | 约 26.6 MB | 约 8.7 MB | 235 |
 
 按 32 逻辑核折算，迷你条约 0.005% 整机 CPU，打开详情约 0.02%–0.04% 整机 CPU。迷你条或详情可见时 GPU 和每核采样启用；都关闭后采样停止，CPU 回落，但 Windows 堆/DLL 缓存会让工作集不会立刻降回托盘初始值。数值会随 Windows 版本、显卡驱动和系统主题变化；这是趋势参考，不是跨机器保证。
+
+上表是加入每网卡网速分区前的测量基线；打开详情时新增的网卡枚举和速率计算开销尚未单独做 10 秒实测。
 
 可选温度模块的资源开销（普通权限，仅 GPU 温度，托盘常驻，10 秒）：
 
@@ -99,7 +105,7 @@ ctest --test-dir build --output-on-failure
 .\build\bin\wm_probe.exe
 ```
 
-它会等待约 1 秒后打印逻辑核数量、每核占用率和每个 GPU 适配器的占用/显存，用于验证 PDH/DXGI 是否在当前机器上可用。
+它会等待约 1 秒后打印逻辑核数量、每核占用率、每个 GPU 适配器的占用/显存，以及每张网卡的连接状态、IPv4/IPv6 地址和接收/发送速率，用于验证 PDH/DXGI/IP Helper 是否在当前机器上可用。
 
 ```powershell
 .\build\bin\wm_temp_probe.exe
@@ -110,11 +116,11 @@ ctest --test-dir build --output-on-failure
 ## 代码结构
 
 ```text
-src/core/      采样、快照、CPU/内存计算、每核/GPU PDH 采集、温度管道客户端
+src/core/      采样、快照、CPU/内存/网速计算、每核/GPU PDH 采集、每网卡 IP Helper 采集、温度管道客户端
 src/app/       托盘、详情弹窗、迷你条、设置、单实例、开机启动、Win32 工具
 sensorhost/    C# 温度辅助进程源码
 third_party/   LibreHardwareMonitorLib / HidSharp 及其许可证
-tests/         核心计算和快照缓冲区测试
+tests/         核心计算、网速速率计算和快照缓冲区测试
 tools/         诊断探针（wm_probe、wm_temp_probe）
 docs/design.md 架构、约束和后续阶段
 ```
@@ -124,6 +130,7 @@ docs/design.md 架构、约束和后续阶段
 - 主程序始终普通用户权限，不安装驱动，不使用 WMI 轮询。
 - 托盘常驻路径只做 1 Hz 的轻量采样，不在每次采样时格式化字符串或分配大量内存。
 - GPU 和每核 PDH 查询只在详情弹窗或迷你条可见时启用；两者都关闭后关闭查询，避免为未使用的功能付出开销。
+- 每网卡网速只在详情弹窗可见时通过 IP Helper 读取，使用 LUID 匹配适配器，避免把 WFP/QoS 过滤层当成多张网卡。
 - 迷你条使用 `WS_EX_NOACTIVATE`，点击/拖动不抢当前窗口焦点；检测到全屏应用或演示模式时自动隐藏。
 - 温度使用独立的可选 `SensorHost.exe`，不让主程序提权；它由 .NET Framework C# 编译，使用 LibreHardwareMonitorLib，普通权限可读取 GPU 温度，CPU 温度需要管理员权限（此时 LHM 可能加载其传感器驱动）。当前未使用 NativeAOT（本机没有 .NET SDK/MSVC 链接器）。
 

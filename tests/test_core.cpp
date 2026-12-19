@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <thread>
 
 namespace {
@@ -59,6 +60,45 @@ void TestMemoryUsage() {
            "all-available memory should be zero percent");
     Expect(NearlyEqual(wm::ComputeMemoryUsagePercent(0, 0), 0.0),
            "zero total memory should be guarded");
+}
+
+void TestNetworkRate() {
+    double receive = -1.0;
+    double transmit = -1.0;
+    Expect(wm::ComputeNetworkRate(1000, 2000, 3000, 6000, 2.0, receive, transmit),
+           "network rate should be computable from counter deltas");
+    Expect(NearlyEqual(receive, 1000.0), "network receive rate should use elapsed time");
+    Expect(NearlyEqual(transmit, 2000.0), "network transmit rate should use elapsed time");
+
+    Expect(wm::ComputeNetworkRate(100, 200, 100, 200, 1.0, receive, transmit),
+           "zero byte delta should be a valid zero rate");
+    Expect(NearlyEqual(receive, 0.0) && NearlyEqual(transmit, 0.0),
+           "zero byte delta should produce zero rates");
+
+    const std::uint64_t high = std::uint64_t{1} << 63;
+    Expect(wm::ComputeNetworkRate(high, high, high + 2048, high + 4096, 2.0, receive, transmit),
+           "64-bit counters above 2^63 should remain valid");
+    Expect(NearlyEqual(receive, 1024.0) && NearlyEqual(transmit, 2048.0),
+           "64-bit counter deltas should be computed without overflow");
+
+    const double untouchedReceive = 123.0;
+    const double untouchedTransmit = 456.0;
+    receive = untouchedReceive;
+    transmit = untouchedTransmit;
+    Expect(!wm::ComputeNetworkRate(1000, 2000, 999, 2001, 1.0, receive, transmit),
+           "a receive counter reset should invalidate the sample");
+    Expect(!wm::ComputeNetworkRate(1000, 2000, 1001, 1999, 1.0, receive, transmit),
+           "a transmit counter reset should invalidate the sample");
+    Expect(!wm::ComputeNetworkRate(1000, 2000, 1001, 2001, 0.0, receive, transmit),
+           "zero elapsed time should invalidate the sample");
+    Expect(!wm::ComputeNetworkRate(1000, 2000, 1001, 2001,
+                                   std::numeric_limits<double>::quiet_NaN(), receive, transmit),
+           "NaN elapsed time should invalidate the sample");
+    Expect(!wm::ComputeNetworkRate(1000, 2000, 1001, 2001,
+                                   std::numeric_limits<double>::infinity(), receive, transmit),
+           "infinite elapsed time should invalidate the sample");
+    Expect(receive == untouchedReceive && transmit == untouchedTransmit,
+           "an invalid network sample should not overwrite output rates");
 }
 
 void TestLatestValue() {
@@ -118,6 +158,7 @@ void TestGpuLuidParsing() {
 int main() {
     TestCpuUsage();
     TestMemoryUsage();
+    TestNetworkRate();
     TestLatestValue();
     TestGpuLuidParsing();
 

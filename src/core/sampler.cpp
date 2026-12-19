@@ -78,6 +78,13 @@ void Sampler::SetDetailsActive(bool active) {
     }
 }
 
+void Sampler::SetNetworkActive(bool active) {
+    const bool previous = networkActive_.exchange(active, std::memory_order_acq_rel);
+    if (previous != active && wakeEvent_ != nullptr) {
+        SetEvent(wakeEvent_);
+    }
+}
+
 bool Sampler::IsActive() const {
     return !userPaused_.load(std::memory_order_acquire) &&
            !sessionSuspended_.load(std::memory_order_acquire) &&
@@ -99,6 +106,7 @@ void Sampler::Run() {
             needReset = true;
             state.detailsSampled = false;
             details_.Sample(false);
+            network_.Sample(false);
             if (stopEvent_ != nullptr) {
                 WaitForSingleObject(stopEvent_, 250);
             } else {
@@ -148,6 +156,7 @@ void Sampler::Run() {
     }
     // Close the PDH query and uninitialize COM on the thread that opened it.
     details_.Sample(false);
+    network_.Sample(false);
 }
 
 Snapshot Sampler::TakeSample(State& state, bool resetBaselines) {
@@ -247,6 +256,15 @@ Snapshot Sampler::TakeSample(State& state, bool resetBaselines) {
         details_.Sample(false);
         state.detailsSampled = false;
         snapshot.detailsSampled = false;
+    }
+
+    if (networkActive_.load(std::memory_order_acquire)) {
+        NetworkSample network = network_.Sample(true);
+        snapshot.networks = std::move(network.interfaces);
+        snapshot.networkSampled = network.sampled;
+    } else {
+        network_.Sample(false);
+        snapshot.networkSampled = false;
     }
 
     return snapshot;

@@ -433,6 +433,7 @@ void App::ShowFlyout(const RECT* anchorOverride) {
     flyout_->Show(latest_, paused_, anchor, anchorValid);
     if (sampler_) {
         sampler_->SetDetailsActive(true);
+        sampler_->SetNetworkActive(true);
     }
 }
 
@@ -552,9 +553,10 @@ void App::UpdateMiniBarAndDetails() {
     }
 
     if (sampler_) {
-        const bool detailsActive =
-            (flyout_ && flyout_->IsVisible()) || (miniBarEnabled_ && !fullscreen);
+        const bool flyoutVisible = flyout_ && flyout_->IsVisible();
+        const bool detailsActive = flyoutVisible || (miniBarEnabled_ && !fullscreen);
         sampler_->SetDetailsActive(detailsActive);
+        sampler_->SetNetworkActive(flyoutVisible);
     }
 }
 

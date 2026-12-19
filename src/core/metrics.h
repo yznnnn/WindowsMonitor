@@ -48,6 +48,18 @@ struct GpuAdapterSample {
     std::uint64_t dedicatedVideoMemoryBytes = 0;
 };
 
+struct NetworkInterfaceSample {
+    std::uint64_t luid = 0;
+    std::wstring name;
+    std::wstring description;
+    std::vector<std::wstring> ipv4Addresses;
+    std::vector<std::wstring> ipv6Addresses;
+    bool connected = false;
+    bool ratesValid = false;
+    double receiveBytesPerSecond = 0.0;
+    double transmitBytesPerSecond = 0.0;
+};
+
 struct DetailsSample {
     bool sampled = false;
     std::vector<double> cores;
@@ -67,6 +79,8 @@ struct Snapshot {
     SelfSample self;
     std::vector<double> cores;
     std::vector<GpuAdapterSample> gpus;
+    std::vector<NetworkInterfaceSample> networks;
+    bool networkSampled = false;
     bool detailsActive = false;
     bool detailsSampled = false;
     bool temperatureEnabled = false;
@@ -79,5 +93,9 @@ struct Snapshot {
 // Both functions return false when the input cannot produce a meaningful rate.
 bool ComputeCpuUsage(const CpuTimes& previous, const CpuTimes& current, double& percent);
 double ComputeMemoryUsagePercent(std::uint64_t totalBytes, std::uint64_t availableBytes);
+bool ComputeNetworkRate(std::uint64_t previousReceive, std::uint64_t previousTransmit,
+                        std::uint64_t currentReceive, std::uint64_t currentTransmit,
+                        double elapsedSeconds, double& receiveBytesPerSecond,
+                        double& transmitBytesPerSecond);
 
 }  // namespace wm

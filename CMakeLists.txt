@@ -32,6 +32,7 @@ endif()
 add_library(wm_core STATIC
   src/core/details.cpp
   src/core/metrics.cpp
+  src/core/network.cpp
   src/core/sampler.cpp
   src/core/temperature_client.cpp
 )
@@ -45,7 +46,7 @@ target_compile_definitions(wm_core PUBLIC
   _WIN32_WINNT=0x0A00
   PSAPI_VERSION=1
 )
-target_link_libraries(wm_core PUBLIC psapi pdh dxgi ole32 shell32)
+target_link_libraries(wm_core PUBLIC psapi pdh dxgi ole32 shell32 iphlpapi ws2_32)
 
 if(MSVC)
   target_compile_options(wm_core PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)

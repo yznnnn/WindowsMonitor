@@ -1,6 +1,7 @@
 #include "core/metrics.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace wm {
 
@@ -29,6 +30,28 @@ double ComputeMemoryUsagePercent(std::uint64_t totalBytes, std::uint64_t availab
         return 0.0;
     }
     return static_cast<double>(totalBytes - availableBytes) / static_cast<double>(totalBytes) * 100.0;
+}
+
+bool ComputeNetworkRate(std::uint64_t previousReceive, std::uint64_t previousTransmit,
+                        std::uint64_t currentReceive, std::uint64_t currentTransmit,
+                        double elapsedSeconds, double& receiveBytesPerSecond,
+                        double& transmitBytesPerSecond) {
+    if (!(elapsedSeconds > 0.0) || !std::isfinite(elapsedSeconds)) {
+        return false;
+    }
+    if (currentReceive < previousReceive || currentTransmit < previousTransmit) {
+        return false;
+    }
+
+    const double receive = static_cast<double>(currentReceive - previousReceive) / elapsedSeconds;
+    const double transmit =
+        static_cast<double>(currentTransmit - previousTransmit) / elapsedSeconds;
+    if (!std::isfinite(receive) || !std::isfinite(transmit)) {
+        return false;
+    }
+    receiveBytesPerSecond = receive;
+    transmitBytesPerSecond = transmit;
+    return true;
 }
 
 }  // namespace wm

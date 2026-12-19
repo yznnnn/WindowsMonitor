@@ -1,0 +1,204 @@
+#include "core/network.h"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <ipifcons.h>
+#include <netioapi.h>
+
+#include <algorithm>
+#include <string>
+#include <utility>
+
+namespace wm {
+namespace {
+
+constexpr double kMinimumRateIntervalSeconds = 0.2;
+
+void AddUniqueAddress(std::vector<std::wstring>& addresses, std::wstring address) {
+    if (std::find(addresses.begin(), addresses.end(), address) == addresses.end()) {
+        addresses.push_back(std::move(address));
+    }
+}
+
+void CollectUnicastAddresses(const IP_ADAPTER_ADDRESSES* adapter, NetworkInterfaceSample& nic) {
+    for (PIP_ADAPTER_UNICAST_ADDRESS unicast = adapter->FirstUnicastAddress;
+         unicast != nullptr; unicast = unicast->Next) {
+        if (unicast->Address.lpSockaddr == nullptr ||
+            unicast->DadState != IpDadStatePreferred || unicast->ValidLifetime == 0) {
+            continue;
+        }
+
+        const SOCKADDR* sockaddr = unicast->Address.lpSockaddr;
+        wchar_t text[128]{};
+        if (sockaddr->sa_family == AF_INET) {
+            const auto* ipv4 = reinterpret_cast<const SOCKADDR_IN*>(sockaddr);
+            if (InetNtopW(AF_INET, &ipv4->sin_addr, text, _countof(text)) == nullptr) {
+                continue;
+            }
+            AddUniqueAddress(nic.ipv4Addresses, text);
+        } else if (sockaddr->sa_family == AF_INET6) {
+            const auto* ipv6 = reinterpret_cast<const SOCKADDR_IN6*>(sockaddr);
+            if (InetNtopW(AF_INET6, &ipv6->sin6_addr, text, _countof(text)) == nullptr) {
+                continue;
+            }
+            std::wstring address = text;
+            if (ipv6->sin6_scope_id != 0) {
+                address += L"%";
+                address += std::to_wstring(ipv6->sin6_scope_id);
+            }
+            AddUniqueAddress(nic.ipv6Addresses, std::move(address));
+        }
+    }
+}
+
+bool QueryQpc(std::uint64_t& value) {
+    LARGE_INTEGER counter{};
+    if (!QueryPerformanceCounter(&counter)) {
+        return false;
+    }
+    value = static_cast<std::uint64_t>(counter.QuadPart);
+    return true;
+}
+
+struct MibTableHolder {
+    PMIB_IF_TABLE2 table = nullptr;
+
+    ~MibTableHolder() {
+        if (table != nullptr) {
+            FreeMibTable(table);
+        }
+    }
+};
+
+}  // namespace
+
+NetworkCollector::NetworkCollector() {
+    LARGE_INTEGER frequency{};
+    if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0) {
+        qpcFrequency_ = static_cast<double>(frequency.QuadPart);
+    }
+}
+
+NetworkSample NetworkCollector::Sample(bool active) {
+    NetworkSample sample;
+    if (!active) {
+        baselines_.clear();
+        return sample;
+    }
+
+    sample.sampled = true;
+
+    constexpr ULONG kAddressFlags =
+        GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    PIP_ADAPTER_ADDRESSES adapters = nullptr;
+    ULONG requiredSize = 16384;
+    bool haveAdapters = false;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        if (addressBuffer_.size() < requiredSize) {
+            addressBuffer_.resize(requiredSize);
+        }
+        ULONG bufferLength = static_cast<ULONG>(addressBuffer_.size());
+        adapters = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(addressBuffer_.data());
+        const ULONG status =
+            GetAdaptersAddresses(AF_UNSPEC, kAddressFlags, nullptr, adapters, &bufferLength);
+        if (status == NO_ERROR) {
+            haveAdapters = true;
+            break;
+        }
+        if (status != ERROR_BUFFER_OVERFLOW || bufferLength <= addressBuffer_.size()) {
+            return sample;
+        }
+        requiredSize = bufferLength;
+    }
+    if (!haveAdapters || adapters == nullptr) {
+        return sample;
+    }
+
+    MibTableHolder table;
+    if (GetIfTable2(&table.table) != NO_ERROR || table.table == nullptr) {
+        return sample;
+    }
+
+    std::unordered_map<std::uint64_t, const MIB_IF_ROW2*> rows;
+    rows.reserve(table.table->NumEntries);
+    for (ULONG i = 0; i < table.table->NumEntries; ++i) {
+        const MIB_IF_ROW2& row = table.table->Table[i];
+        rows.emplace(row.InterfaceLuid.Value, &row);
+    }
+
+    std::uint64_t qpc = 0;
+    const bool qpcOk = QueryQpc(qpc);
+    if (!qpcOk) {
+        baselines_.clear();
+    }
+    std::unordered_map<std::uint64_t, Baseline> nextBaselines;
+    nextBaselines.reserve(baselines_.size() + 8);
+
+    sample.interfaces.reserve(rows.size());
+    for (PIP_ADAPTER_ADDRESSES adapter = adapters; adapter != nullptr; adapter = adapter->Next) {
+        if (adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK || adapter->Luid.Value == 0) {
+            continue;
+        }
+        const auto rowIt = rows.find(adapter->Luid.Value);
+        if (rowIt == rows.end() || rowIt->second == nullptr) {
+            continue;
+        }
+        const MIB_IF_ROW2& row = *rowIt->second;
+        if (row.InterfaceAndOperStatusFlags.FilterInterface) {
+            continue;
+        }
+
+        const wchar_t* friendly =
+            adapter->FriendlyName != nullptr ? adapter->FriendlyName : L"";
+        const wchar_t* description =
+            adapter->Description != nullptr ? adapter->Description : L"";
+
+        NetworkInterfaceSample nic;
+        nic.luid = adapter->Luid.Value;
+        nic.name = friendly[0] != L'\0' ? friendly : description;
+        nic.description = description[0] != L'\0' ? description : friendly;
+        if (nic.name.empty()) {
+            continue;
+        }
+        CollectUnicastAddresses(adapter, nic);
+
+        nic.connected = row.OperStatus == IfOperStatusUp &&
+                        row.MediaConnectState == MediaConnectStateConnected;
+        if (nic.connected && qpcOk) {
+            const auto previous = baselines_.find(nic.luid);
+            if (previous != baselines_.end() && qpc > previous->second.qpc) {
+                const double elapsedSeconds =
+                    static_cast<double>(qpc - previous->second.qpc) / qpcFrequency_;
+                // A wake event can cause a catch-up sample immediately after a
+                // regular one. Do not turn a millisecond-sized interval into a
+                // noisy, huge rate; update the baseline and wait for the next
+                // regular sample instead.
+                if (elapsedSeconds >= kMinimumRateIntervalSeconds) {
+                    nic.ratesValid = ComputeNetworkRate(
+                        previous->second.receiveOctets, previous->second.transmitOctets,
+                        row.InOctets, row.OutOctets, elapsedSeconds,
+                        nic.receiveBytesPerSecond, nic.transmitBytesPerSecond);
+                }
+            }
+            nextBaselines[nic.luid] = Baseline{row.InOctets, row.OutOctets, qpc};
+        }
+        sample.interfaces.push_back(std::move(nic));
+    }
+
+    if (qpcOk) {
+        baselines_.swap(nextBaselines);
+    }
+
+    std::sort(sample.interfaces.begin(), sample.interfaces.end(),
+              [](const NetworkInterfaceSample& a, const NetworkInterfaceSample& b) {
+                  if (a.connected != b.connected) {
+                      return a.connected;
+                  }
+                  return a.luid < b.luid;
+              });
+    return sample;
+}
+
+}  // namespace wm

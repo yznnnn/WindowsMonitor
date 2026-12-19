@@ -1,4 +1,5 @@
 #include "core/details.h"
+#include "core/network.h"
 
 #include <windows.h>
 
@@ -26,10 +27,14 @@ std::string ToUtf8(const std::wstring& text) {
 int main() {
     SetConsoleOutputCP(CP_UTF8);
     wm::DetailsCollector collector;
+    wm::NetworkCollector networkCollector;
     collector.Sample(true);  // establish baselines
+    networkCollector.Sample(true);
     Sleep(1100);
     const wm::DetailsSample sample = collector.Sample(true);
+    const wm::NetworkSample network = networkCollector.Sample(true);
     collector.Sample(false);
+    networkCollector.Sample(false);
 
     std::printf("sampled=%d cores=%zu gpus=%zu\n", sample.sampled ? 1 : 0, sample.cores.size(),
                 sample.gpus.size());
@@ -49,6 +54,26 @@ int main() {
             static_cast<unsigned long long>(gpu.dedicatedUsageBytes),
             static_cast<unsigned long long>(gpu.dedicatedVideoMemoryBytes),
             static_cast<unsigned long long>(gpu.sharedUsageBytes));
+    }
+    std::printf("network sampled=%d interfaces=%zu\n", network.sampled ? 1 : 0,
+                network.interfaces.size());
+    for (const wm::NetworkInterfaceSample& interface : network.interfaces) {
+        const std::string name = ToUtf8(interface.name);
+        const std::string description = ToUtf8(interface.description);
+        std::printf(
+            "network: %s | desc=%s | luid=%llu | connected=%d | ratesValid=%d | "
+            "rx=%.1f B/s | tx=%.1f B/s | ipv4=",
+            name.c_str(), description.c_str(), static_cast<unsigned long long>(interface.luid),
+            interface.connected ? 1 : 0, interface.ratesValid ? 1 : 0,
+            interface.receiveBytesPerSecond, interface.transmitBytesPerSecond);
+        for (std::size_t i = 0; i < interface.ipv4Addresses.size(); ++i) {
+            std::printf("%s%s", i == 0 ? "" : ",", ToUtf8(interface.ipv4Addresses[i]).c_str());
+        }
+        std::printf(" | ipv6=");
+        for (std::size_t i = 0; i < interface.ipv6Addresses.size(); ++i) {
+            std::printf("%s%s", i == 0 ? "" : ",", ToUtf8(interface.ipv6Addresses[i]).c_str());
+        }
+        std::printf("\n");
     }
     return 0;
 }

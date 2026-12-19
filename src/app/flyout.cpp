@@ -21,6 +21,9 @@ constexpr int kCoreBarHeight = 22;
 constexpr int kCoreBarGap = 4;
 constexpr int kCoreSectionAfterLabel = 20;
 constexpr int kGpuBlockHeight = 48;
+constexpr int kNetworkBlockHeight = 48;
+constexpr int kDisconnectedNetworkBlockHeight = 32;
+constexpr int kNetworkSectionGap = 8;
 
 Gdiplus::Color Rgb(int r, int g, int b, int a = 255) {
     return Gdiplus::Color(static_cast<BYTE>(a), static_cast<BYTE>(r), static_cast<BYTE>(g),
@@ -154,6 +157,48 @@ std::size_t VisibleTemperatureLines(const Snapshot& snapshot) {
     return std::min<std::size_t>(snapshot.temperatures.size(), 4);
 }
 
+std::wstring NetworkDisplayName(const std::vector<NetworkInterfaceSample>& networks,
+                                std::size_t index) {
+    const NetworkInterfaceSample& network = networks[index];
+    if (network.description.empty() || network.description == network.name) {
+        return network.name;
+    }
+    for (std::size_t i = 0; i < networks.size(); ++i) {
+        if (i != index && networks[i].name == network.name) {
+            return network.name + L" · " + network.description;
+        }
+    }
+    return network.name;
+}
+
+std::wstring NetworkAddressText(const NetworkInterfaceSample& network) {
+    std::wstring text;
+    auto appendFamily = [&text](const std::vector<std::wstring>& addresses,
+                                const wchar_t* label) {
+        if (addresses.empty()) {
+            return;
+        }
+        if (!text.empty()) {
+            text += L"  ·  ";
+        }
+        text += label;
+        text += L" ";
+        for (std::size_t i = 0; i < addresses.size(); ++i) {
+            if (i != 0) {
+                text += L" / ";
+            }
+            text += addresses[i];
+        }
+    };
+    appendFamily(network.ipv4Addresses, L"IPv4");
+    appendFamily(network.ipv6Addresses, L"IPv6");
+    return text;
+}
+
+int NetworkBlockHeight(const NetworkInterfaceSample& network) {
+    return network.connected ? kNetworkBlockHeight : kDisconnectedNetworkBlockHeight;
+}
+
 bool ShowTemperatureAdminNote(const Snapshot& snapshot) {
     return snapshot.temperatureConnected && !snapshot.temperatureElevated &&
            !HasCpuTemperature(snapshot);
@@ -216,6 +261,16 @@ int Flyout::ComputeLogicalHeight(const Snapshot& snapshot) const {
     } else {
         height += static_cast<int>(snapshot.gpus.size()) * kGpuBlockHeight;
     }
+
+    height += 20;  // network section label
+    if (snapshot.networks.empty()) {
+        height += 22;
+    } else {
+        for (const NetworkInterfaceSample& network : snapshot.networks) {
+            height += NetworkBlockHeight(network);
+        }
+    }
+    height += kNetworkSectionGap;
 
     if (snapshot.temperatureEnabled) {
         height += 20;  // temperature section label
@@ -468,6 +523,8 @@ void Flyout::Paint(HDC dc) {
     const Gdiplus::Color accentCpu = Rgb(75, 200, 120);
     const Gdiplus::Color accentMemory = Rgb(104, 170, 255);
     const Gdiplus::Color accentGpu = Rgb(160, 130, 255);
+    const Gdiplus::Color accentDownload = Rgb(104, 170, 255);
+    const Gdiplus::Color accentUpload = Rgb(75, 200, 120);
 
     const wchar_t* familyName = L"Microsoft YaHei UI";
     Gdiplus::FontFamily probe(familyName);
@@ -492,6 +549,8 @@ void Flyout::Paint(HDC dc) {
     Gdiplus::SolidBrush textBrush(textColor);
     Gdiplus::SolidBrush mutedBrush(mutedColor);
     Gdiplus::SolidBrush faintBrush(faintColor);
+    Gdiplus::SolidBrush downloadBrush(accentDownload);
+    Gdiplus::SolidBrush uploadBrush(accentUpload);
 
     const float margin = px(20);
     const float innerWidth = static_cast<float>(width) - margin * 2.0f;
@@ -598,6 +657,54 @@ void Flyout::Paint(HDC dc) {
             y += kGpuBlockHeight;
         }
     }
+
+    // Per-adapter network rates. GetAdaptersAddresses supplies the adapter
+    // list; counters are matched by LUID so filter layers are not duplicated.
+    DrawLeft(graphics, L"网络", sectionFont, mutedBrush, margin, px(y));
+    DrawRight(graphics, L"↓ 接收   ↑ 发送", footerFont, faintBrush, right, px(y + 1), px(20));
+    y += 20;
+    if (snapshot_.networks.empty()) {
+        DrawLeft(graphics, snapshot_.networkSampled ? L"不可用" : L"采样中…", smallFont,
+                 faintBrush, margin, px(y));
+        y += 22;
+    } else {
+        const float rateColumnWidth = innerWidth * 0.5f - px(8);
+        for (std::size_t i = 0; i < snapshot_.networks.size(); ++i) {
+            const NetworkInterfaceSample& network = snapshot_.networks[i];
+            const std::wstring displayName = NetworkDisplayName(snapshot_.networks, i);
+            DrawLeftEllipsis(graphics, displayName, smallFont,
+                             network.connected ? textBrush : mutedBrush, margin, px(y - 1),
+                             innerWidth, px(20));
+            if (!network.connected) {
+                DrawLeft(graphics, L"已断开", footerFont, faintBrush, margin, px(y + 15));
+                y += kDisconnectedNetworkBlockHeight;
+                continue;
+            }
+
+            const std::wstring addressText = NetworkAddressText(network);
+            if (!addressText.empty()) {
+                DrawLeftEllipsis(graphics, addressText, footerFont, textBrush, margin, px(y + 15),
+                                 innerWidth, px(18));
+            } else {
+                DrawLeft(graphics, L"无 IP 地址", footerFont, faintBrush, margin, px(y + 15));
+            }
+            if (network.ratesValid) {
+                const float rateY = px(y + 31);
+                DrawLeftEllipsis(graphics,
+                                 L"↓ " + FormatByteRate(network.receiveBytesPerSecond), smallFont,
+                                 downloadBrush, margin, rateY,
+                                 rateColumnWidth, px(18));
+                DrawLeftEllipsis(graphics,
+                                 L"↑ " + FormatByteRate(network.transmitBytesPerSecond), smallFont,
+                                 uploadBrush, margin + innerWidth * 0.5f,
+                                 rateY, rateColumnWidth, px(18));
+            } else {
+                DrawLeft(graphics, L"采样中…", footerFont, faintBrush, margin, px(y + 31));
+            }
+            y += kNetworkBlockHeight;
+        }
+    }
+    y += kNetworkSectionGap;
 
     if (snapshot_.temperatureEnabled) {
         DrawLeft(graphics, L"温度", sectionFont, mutedBrush, margin, px(y));

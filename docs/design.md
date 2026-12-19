@@ -15,6 +15,7 @@
 | 物理内存 | `GlobalMemoryStatusEx` |
 | 提交内存 | `GetPerformanceInfo`（留作详情扩展） |
 | GPU | DXGI 枚举适配器 + PDH `GPU Engine` / `GPU Adapter Memory`，已实现 |
+| 每网卡网速与 IP | IP Helper `GetAdaptersAddresses`（首选单播地址）+ `GetIfTable2`，64 位收发字节计数差值 / QPC 实际间隔，已实现 |
 | 温度 | 独立可选的 `SensorHost.exe`，.NET Framework C# + LibreHardwareMonitorLib 0.9.4，命名管道 IPC，已实现 |
 | 打包 | 主程序单 exe；可选温度功能附带 SensorHost 和第三方 DLL，后续加签名安装包 |
 
@@ -33,7 +34,8 @@ WindowsMonitor.exe（普通用户权限，单进程）
    ├─ CPU 总占用
    ├─ 物理内存
    ├─ 自身 CPU / 私有字节 / GDI / USER 对象
-   └─ 详情弹窗或迷你条可见时：每核 CPU、GPU（PDH）
+   ├─ 详情弹窗或迷你条可见时：每核 CPU、GPU（PDH）
+   └─ 详情弹窗可见时：每网卡接收/发送速率与 IP 地址（IP Helper）
 
 可选（温度功能启用时才启动）：
 WindowsMonitor.SensorHost.exe（.NET Framework C#）
@@ -49,7 +51,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - CPU 和自身 CPU 使用两次累计值求差；时间间隔使用实际经过时间，不假设正好 1 秒。
 - 睡眠、锁屏或用户暂停时停止采样；恢复后重新建立基准，丢弃第一次可能产生尖峰的样本。
 - 采样线程只把最新 `Snapshot` 写入一个小型互斥保护的最新值缓冲区；UI 读取快照，不直接调用采样 API。
-- 主程序只在托盘图标、tooltip、详情弹窗或迷你条实际需要时更新对应数据。GPU 和每核 CPU 的 PDH 查询在详情弹窗或迷你条可见时打开；两者都不可见后关闭查询。温度辅助进程只在菜单启用温度监控后运行，关闭温度监控或退出主程序时停止。
+- 主程序只在托盘图标、tooltip、详情弹窗或迷你条实际需要时更新对应数据。GPU 和每核 CPU 的 PDH 查询在详情弹窗或迷你条可见时打开；两者都不可见后关闭查询。每网卡网速和 IP 只在详情弹窗可见时读取，只显示迷你条时不启用；详情关闭后清空网速基准。温度辅助进程只在菜单启用温度监控后运行，关闭温度监控或退出主程序时停止。
 - 稳态不写磁盘；开机启动只改 HKCU 下的 Run 键。
 
 ## 托盘与详情弹窗
@@ -57,7 +59,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - `Shell_NotifyIconW`，使用 `NOTIFYICON_VERSION_4` 事件。
 - 图标是一个动态 CPU 环形进度；每秒钟最多更新一次，四舍五入后的百分比不变时跳过图标重建。
 - 左键打开详情弹窗；右键打开菜单；悬停提示包含 CPU、内存和自身资源，温度启用时追加 CPU/GPU 温度。
-- 详情弹窗第一次打开时才创建，隐藏时不绘制。当前显示 CPU 总占用、每核 CPU 柱状图、内存、GPU 适配器占用/显存、可选温度、自身 CPU、私有字节和 GDI/USER 对象数量。
+- 详情弹窗第一次打开时才创建，隐藏时不绘制。当前显示 CPU 总占用、每核 CPU 柱状图、内存、GPU 适配器占用/显存、每网卡 IP 地址和实时接收/发送速率、可选温度、自身 CPU、私有字节和 GDI/USER 对象数量。
 - 弹窗高度随内容动态变化；每核最多绘制前 64 个逻辑核；每核数据按处理器组和索引排序。
 - 弹窗位置根据托盘图标矩形计算，失败时退回鼠标位置，并限制在当前显示器工作区内。
 - 支持 Per-Monitor DPI Awareness V2；弹窗处理 `WM_DPICHANGED` 并重建圆角区域。
@@ -73,7 +75,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 支持 Per-Monitor DPI；处理 `WM_DPICHANGED` 后重新计算尺寸并吸附到工作区。
 - 使用 `SHQueryUserNotificationState` 检测全屏/演示模式，检测到时隐藏迷你条；退出全屏后下一个采样周期恢复显示。
 - 不使用 `SetParent` 注入 Explorer 任务栏，也不使用全局鼠标钩子。
-- 迷你条可见时显示 GPU，因此也会启用详情采样（每核 PDH 同时运行）；两者都关闭后停止详情采样。
+- 迷你条可见时显示 GPU，因此也会启用详情采样（每核 PDH 同时运行）；两者都关闭后停止详情采样。每网卡网速只在详情弹窗可见时启用，迷你条单独显示时不采样网速。
 
 ## GPU 采集
 
@@ -95,6 +97,18 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 实例名形如 `0,5`，按处理器组和逻辑索引排序，跳过 `_Total`。
 - 某些空闲/停靠核心可能返回 `PDH_CSTATUS_INVALID_DATA`；此时该核心本次显示 0%，保持核心数量和位置稳定。
 - 只在详情弹窗或迷你条可见时采样。
+
+## 每网卡实时网速与 IP 地址
+
+- `GetAdaptersAddresses(AF_UNSPEC)` 返回 Windows 网络连接中可见的适配器列表；跳过 `IF_TYPE_SOFTWARE_LOOPBACK`。默认列表不包含 WFP/QoS 等过滤层，代码仍显式跳过 `FilterInterface`，避免把同一物理网卡的多个过滤层重复计为网卡。
+- 用适配器 LUID 匹配 `GetIfTable2` 的 `MIB_IF_ROW2`，读取 64 位 `InOctets` / `OutOctets`，不读取 32 位旧接口，避免高频流量下计数回绕。
+- 从同一个 `GetAdaptersAddresses` 结果读取 `FirstUnicastAddress`，只收集 `DadState == IpDadStatePreferred` 且 `ValidLifetime != 0` 的地址；IPv4 与 IPv6 分开保存，避免显示 Tentative、Duplicate、Deprecated 或已失效地址。IPv6 scope id 非零时以 `%scope` 形式附加。
+- 速率 = 本次与上次的累计字节差 / 两次采样间的 QPC 实际时间差；不假设间隔正好为 1 秒，也不显示累计总量。
+- `OperStatus == IfOperStatusUp` 且 `MediaConnectState == MediaConnectStateConnected` 才视为已连接。断开适配器仍列出并显示“已断开”；已连接但还没有基准时显示“采样中…”，IP Helper 失败时显示“不可用”，不用假 0 代替不可用指标。
+- 新网卡、重连网卡、计数器回退、非正或过短（小于 0.2 秒）的时间间隔都会使该帧速率无效并重建基准；暂停、锁屏、睡眠或关闭详情弹窗时清空基准，恢复后第一帧不显示尖峰。
+- 列表先按连接状态、再按 LUID 排序，保持同一会话内的相对稳定；若两个适配器的友好名称相同，界面附加适配器描述用于区分。
+- 已连接网卡第二行显示 `IPv4 ... · IPv6 ...`，IPv4 在前；同族多个地址以 ` / ` 连接，过长时末尾省略。已连接但没有首选地址时显示“无 IP 地址”；已断开网卡只显示名称和“已断开”，不占用 IP/速率行。
+- 只在详情弹窗可见时采样；迷你条单独可见时不启用，保持托盘常驻路径轻量。
 
 ## 温度模块（可选，已实现）
 
@@ -148,6 +162,15 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 24 小时 soak test
 - 高对比度、键盘操作
 - 自动更新策略
+
+### M6：每网卡实时网速（已实现）
+
+- `GetAdaptersAddresses` 适配器列表 + `GetIfTable2` 64 位收发字节计数
+- 按 LUID 匹配并排除回环与 WFP/QoS 过滤层
+- 按 QPC 实际间隔计算每张网卡的接收/发送速率
+- 读取首选 IPv4/IPv6 单播地址并在详情弹窗按网卡显示
+- 详情弹窗按网卡显示，断开/无 IP/采样中/不可用状态明确区分
+- 网速基准在暂停、锁屏、睡眠和关闭详情后重建
 
 ## 验收目标
 

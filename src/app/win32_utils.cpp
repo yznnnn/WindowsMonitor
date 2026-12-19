@@ -4,6 +4,7 @@
 #include <strsafe.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 namespace wm {
@@ -86,6 +87,28 @@ std::wstring FormatBytes(std::uint64_t bytes, int decimals) {
     } else {
         StringCchPrintfW(buffer, _countof(buffer), L"%llu B",
                          static_cast<unsigned long long>(bytes));
+    }
+    return buffer;
+}
+
+std::wstring FormatByteRate(double bytesPerSecond) {
+    if (!std::isfinite(bytesPerSecond) || bytesPerSecond < 0.0) {
+        return L"—";
+    }
+
+    constexpr double kKiB = 1024.0;
+    constexpr double kMiB = kKiB * 1024.0;
+    constexpr double kGiB = kMiB * 1024.0;
+
+    wchar_t buffer[64]{};
+    if (bytesPerSecond >= kGiB) {
+        StringCchPrintfW(buffer, _countof(buffer), L"%.1f GB/s", bytesPerSecond / kGiB);
+    } else if (bytesPerSecond >= kMiB) {
+        StringCchPrintfW(buffer, _countof(buffer), L"%.1f MB/s", bytesPerSecond / kMiB);
+    } else if (bytesPerSecond >= kKiB) {
+        StringCchPrintfW(buffer, _countof(buffer), L"%.1f KB/s", bytesPerSecond / kKiB);
+    } else {
+        StringCchPrintfW(buffer, _countof(buffer), L"%.0f B/s", bytesPerSecond);
     }
     return buffer;
 }

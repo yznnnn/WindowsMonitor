@@ -13,6 +13,14 @@ namespace wm {
 // instance name such as luid_0x00000000_0x00010FDA_phys_0.
 bool ParseGpuLuid(const wchar_t* instanceName, std::uint32_t& high, std::uint32_t& low);
 
+// Converts an NVIDIA Windows display driver version such as 32.0.15.6094 to
+// NVIDIA's public version (560.94). Returns an empty string for unrecognized
+// or non-NVIDIA version formats.
+std::wstring NvidiaShortDriverVersion(const std::wstring& windowsDriverVersion);
+
+// Formats NVML's encoded CUDA driver version (12060) as "12.6".
+std::wstring FormatCudaDriverVersion(int cudaDriverVersion);
+
 // Collects the more expensive, on-demand metrics: per-core CPU and GPU.
 // It owns a PDH query that is opened only while the details view or mini bar
 // is visible.

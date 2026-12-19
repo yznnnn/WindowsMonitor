@@ -15,6 +15,7 @@
 | 物理内存 | `GlobalMemoryStatusEx` |
 | 提交内存 | `GetPerformanceInfo`（留作详情扩展） |
 | GPU | DXGI 枚举适配器 + PDH `GPU Engine` / `GPU Adapter Memory`，已实现 |
+| GPU 驱动版本 | SetupAPI 显示设备属性，按 LUID 关联 DXGI 适配器；NVIDIA 短版本号和 CUDA 版本来自 NVML，已实现 |
 | 每网卡网速与 IP | IP Helper `GetAdaptersAddresses`（首选单播地址）+ `GetIfTable2`，64 位收发字节计数差值 / QPC 实际间隔，已实现 |
 | 温度 | 独立可选的 `SensorHost.exe`，.NET Framework C# + LibreHardwareMonitorLib 0.9.4，命名管道 IPC，已实现 |
 | 任务栏监控条 | 每个 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 一个无激活透明子窗口，每屏独立 DPI，默认开启，已实现 |
@@ -36,7 +37,7 @@ WindowsMonitor.exe（普通用户权限，单进程）
    ├─ CPU 总占用
    ├─ 物理内存
    ├─ 自身 CPU / 私有字节 / GDI / USER 对象
-   ├─ 详情弹窗或迷你条可见时：每核 CPU、GPU（PDH）
+   ├─ 详情弹窗或迷你条可见时：每核 CPU、GPU（PDH、驱动版本、NVIDIA 短版本号、CUDA 版本）
    └─ 详情弹窗可见或任务栏监控开启时：每网卡接收/发送速率与 IP 地址（IP Helper）
 
 可选（温度功能启用时才启动）：
@@ -61,7 +62,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - `Shell_NotifyIconW`，使用 `NOTIFYICON_VERSION_4` 事件。
 - 图标是一个动态 CPU 环形进度；每秒钟最多更新一次，四舍五入后的百分比不变时跳过图标重建。
 - 左键打开详情弹窗；右键打开菜单；悬停提示包含 CPU、内存和自身资源，温度启用时追加 CPU/GPU 温度。
-- 详情弹窗第一次打开时才创建，隐藏时不绘制。当前显示 CPU 总占用、每核 CPU 柱状图、内存、GPU 适配器占用/显存、每网卡 IP 地址和实时接收/发送速率、可选温度、自身 CPU、私有字节和 GDI/USER 对象数量。
+- 详情弹窗第一次打开时才创建，隐藏时不绘制。当前显示 CPU 总占用、每核 CPU 柱状图、内存、GPU 适配器占用/显存/驱动版本（NVIDIA 另显示短版本号和 CUDA 版本）、每网卡 IP 地址和实时接收/发送速率、可选温度、自身 CPU、私有字节和 GDI/USER 对象数量。
 - 弹窗高度随内容动态变化；每核最多绘制前 64 个逻辑核；每核数据按处理器组和索引排序。
 - 弹窗位置根据托盘图标矩形计算，失败时退回鼠标位置，并限制在当前显示器工作区内。
 - 支持 Per-Monitor DPI Awareness V2；弹窗处理 `WM_DPICHANGED` 并重建圆角区域。
@@ -96,6 +97,8 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 ## GPU 采集
 
 - 使用 DXGI `EnumAdapters1` 枚举非软件适配器，读取描述名、LUID 和 `DedicatedVideoMemory`。
+- 打开 GPU 采样时用 SetupAPI 枚举当前显示类设备，通过设备属性中的 LUID 与 DXGI 适配器的 LUID 一一匹配，再读取 `DEVPKEY_Device_DriverVersion`；不依赖 WMI，匹配不到或读取失败时驱动版本为空，详情弹窗显示“驱动版本不可用”，不伪造版本号。
+- NVIDIA 适配器（PCI VendorId `0x10DE`）从 System32 动态加载 `nvml.dll`，调用 `nvmlSystemGetDriverVersion` 读取短版本号（如 `560.94`）、调用 `nvmlSystemGetCudaDriverVersion_v2` 读取驱动支持的最高 CUDA 版本（如 `12.6`）。NVML 不可用时，短版本号按 NVIDIA 的 Windows 驱动编号规则从 `32.0.15.6094` 换算为 `560.94`，CUDA 版本显示“CUDA 版本不可用”。CUDA 版本表示驱动的兼容上限，不是已安装的 CUDA Toolkit 版本。
 - PDH 路径：
   - `\GPU Engine(*)\Utilization Percentage`
   - `\GPU Adapter Memory(*)\Dedicated Usage`
@@ -104,7 +107,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - GPU Engine 实例先去掉进程前缀，按 `luid + phys + engine + engtype` 分组，对同组进程求和并限制到 0–100，再取最忙引擎作为适配器整体利用率。
 - 专用/共享显存按 LUID 累加到对应适配器；专用显存总量来自 DXGI。
 - 缺失计数器时显示“不可用”，不伪造 0%。
-- GPU 采集在详情弹窗或迷你条可见时才打开 PDH 查询和 DXGI 枚举；两者都关闭后释放。
+- GPU 采集在详情弹窗或迷你条可见时才打开 PDH 查询，并重新执行 DXGI、SetupAPI 与 NVIDIA NVML 信息枚举；两者都关闭后释放。
 - 温度不通过 PDH 获取，而是由可选的 `WindowsMonitor.SensorHost.exe` 单独读取；未启用温度监控时显示“不可用”。
 
 ## 每核 CPU

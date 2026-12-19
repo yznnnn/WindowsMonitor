@@ -229,6 +229,34 @@ void TestGpuLuidParsing() {
            "truncated LUID should be rejected");
 }
 
+void TestGpuVersionFormatting() {
+    Expect(wm::NvidiaShortDriverVersion(L"32.0.15.6094") == L"560.94",
+           "NVIDIA Windows driver version should convert to the public short version");
+    Expect(wm::NvidiaShortDriverVersion(L"32.0.15.7680") == L"576.80",
+           "NVIDIA short version should retain the two-digit minor component");
+    Expect(wm::NvidiaShortDriverVersion(L"32.0.16.1088") == L"610.88",
+           "NVIDIA short version should handle the newer Windows version prefix");
+    Expect(wm::NvidiaShortDriverVersion(L"27.21.14.5671") == L"456.71",
+           "legacy NVIDIA Windows driver versions should also be recognized");
+    Expect(wm::NvidiaShortDriverVersion(L"31.0.101.5187").empty(),
+           "non-NVIDIA Windows driver versions should not be misread as NVIDIA versions");
+    Expect(wm::NvidiaShortDriverVersion(L"32.0.15").empty(),
+           "incomplete driver versions should be rejected");
+    Expect(wm::NvidiaShortDriverVersion(L"32.0.15.6094.1").empty(),
+           "driver versions with trailing components should be rejected");
+
+    Expect(wm::FormatCudaDriverVersion(12060) == L"12.6",
+           "NVML CUDA version 12060 should format as 12.6");
+    Expect(wm::FormatCudaDriverVersion(12090) == L"12.9",
+           "NVML CUDA version 12090 should format as 12.9");
+    Expect(wm::FormatCudaDriverVersion(13000) == L"13.0",
+           "NVML CUDA version 13000 should keep its .0 minor component");
+    Expect(wm::FormatCudaDriverVersion(0).empty(),
+           "an unavailable CUDA version should not format as 0.0");
+    Expect(wm::FormatCudaDriverVersion(-1).empty(),
+           "a negative CUDA version should be rejected");
+}
+
 }  // namespace
 
 int main() {
@@ -239,6 +267,7 @@ int main() {
     TestAggregateNetworkRatesPrefersHardware();
     TestLatestValue();
     TestGpuLuidParsing();
+    TestGpuVersionFormatting();
 
     if (failures == 0) {
         std::puts("All core tests passed.");

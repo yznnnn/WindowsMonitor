@@ -7,14 +7,14 @@
 - CPU 总占用率：`GetSystemTimes`，两次采样求差
 - 每核 CPU：PDH `Processor Information(*)\% Processor Time`，在详情弹窗或迷你条可见时采样
 - 物理内存：`GlobalMemoryStatusEx`
-- GPU：DXGI 枚举适配器，PDH `GPU Engine` 聚合占用率，`GPU Adapter Memory` 读取专用/共享显存
+- GPU：DXGI 枚举适配器，PDH `GPU Engine` 聚合占用率，`GPU Adapter Memory` 读取专用/共享显存；SetupAPI 按 LUID 匹配显示适配器并读取 Windows 驱动版本。NVIDIA 适配器另通过 NVML 读取短版本号（如 `560.94`）和驱动支持的最高 CUDA 版本（如 `12.6`，不代表已安装 CUDA Toolkit）；读不到时显示对应版本不可用
 - 每网卡实时网速与 IP：IP Helper `GetAdaptersAddresses` 获取 Windows 可见的网卡列表和首选 IPv4/IPv6 单播地址，`GetIfTable2` 按 LUID 读取 64 位收发字节计数，按实际采样间隔计算每张网卡的接收/发送速率；过滤层不重复统计
 - 可选温度：独立 `WindowsMonitor.SensorHost.exe`，通过 LibreHardwareMonitorLib 读取 CPU/GPU 温度，经命名管道发送给主程序
 - 托盘动态图标：环形进度显示 CPU 使用率
 - 悬停提示：CPU、内存和工具自身占用
 - 左键托盘图标：打开详情弹窗
 - 右键菜单：打开详情、暂停/继续刷新、开机启动、退出
-- 详情弹窗按网卡显示 IP 地址和实时接收/发送速率；断开的网卡显示“已断开”，已连接但没有分配到地址的网卡显示“无 IP 地址”
+- 详情弹窗为每张 GPU 显示驱动版本；NVIDIA GPU 还显示短版本号和 CUDA 版本。弹窗同时按网卡显示 IP 地址和实时接收/发送速率；断开的网卡显示“已断开”，已连接但没有分配到地址的网卡显示“无 IP 地址”
 - 迷你条：始终置顶、不抢焦点，显示 CPU、内存和 GPU 占用；可拖动、吸附屏幕边缘并记住位置
 - 任务栏监控条：默认开启，在所有显示器的 Windows 任务栏上显示两行实时数据（↑/↓ 合计网速、CPU、内存）；跟随任务栏的显示、位置、DPI 和明暗主题，左键打开详情、右键打开菜单，不抢焦点
 - 单实例运行：第二次启动会唤起已有实例的详情弹窗
@@ -109,7 +109,7 @@ ctest --test-dir build --output-on-failure
 .\build\bin\wm_probe.exe
 ```
 
-它会等待约 1 秒后打印逻辑核数量、每核占用率、每个 GPU 适配器的占用/显存，以及每张网卡的连接状态、IPv4/IPv6 地址和接收/发送速率，用于验证 PDH/DXGI/IP Helper 是否在当前机器上可用。
+它会等待约 1 秒后打印逻辑核数量、每核占用率、每个 GPU 适配器的占用/显存/驱动版本/短版本号/CUDA 版本，以及每张网卡的连接状态、IPv4/IPv6 地址和接收/发送速率，用于验证 PDH/DXGI/SetupAPI/NVML/IP Helper 是否在当前机器上可用。
 
 ```powershell
 .\build\bin\wm_temp_probe.exe

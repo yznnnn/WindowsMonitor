@@ -20,10 +20,12 @@ constexpr int kMaxVisibleCores = 64;
 constexpr int kCoreBarHeight = 22;
 constexpr int kCoreBarGap = 4;
 constexpr int kCoreSectionAfterLabel = 20;
-constexpr int kGpuBlockHeight = 48;
+constexpr int kGpuBlockHeight = 68;
+constexpr int kGpuBlockWithCudaHeight = 86;
 constexpr int kNetworkBlockHeight = 48;
 constexpr int kDisconnectedNetworkBlockHeight = 32;
 constexpr int kNetworkSectionGap = 8;
+constexpr std::uint32_t kNvidiaVendorId = 0x10DE;
 
 Gdiplus::Color Rgb(int r, int g, int b, int a = 255) {
     return Gdiplus::Color(static_cast<BYTE>(a), static_cast<BYTE>(r), static_cast<BYTE>(g),
@@ -204,6 +206,14 @@ bool ShowTemperatureAdminNote(const Snapshot& snapshot) {
            !HasCpuTemperature(snapshot);
 }
 
+bool ShowCudaVersionLine(const GpuAdapterSample& gpu) {
+    return gpu.vendorId == kNvidiaVendorId || !gpu.cudaVersion.empty();
+}
+
+int GpuBlockHeight(const GpuAdapterSample& gpu) {
+    return ShowCudaVersionLine(gpu) ? kGpuBlockWithCudaHeight : kGpuBlockHeight;
+}
+
 }  // namespace
 
 Flyout::Flyout(HINSTANCE instance) : instance_(instance) {}
@@ -259,7 +269,9 @@ int Flyout::ComputeLogicalHeight(const Snapshot& snapshot) const {
     if (snapshot.gpus.empty()) {
         height += 22;
     } else {
-        height += static_cast<int>(snapshot.gpus.size()) * kGpuBlockHeight;
+        for (const GpuAdapterSample& gpu : snapshot.gpus) {
+            height += GpuBlockHeight(gpu);
+        }
     }
 
     height += 20;  // network section label
@@ -654,7 +666,26 @@ void Flyout::Paint(HDC dc) {
                 memory += L"  ·  共享 " + FormatBytes(gpu.sharedUsageBytes);
             }
             DrawLeft(graphics, memory, footerFont, faintBrush, margin, px(y + 27));
-            y += kGpuBlockHeight;
+
+            std::wstring driver = L"驱动版本不可用";
+            if (!gpu.shortDriverVersion.empty()) {
+                driver = L"驱动版本 " + gpu.shortDriverVersion;
+                if (!gpu.driverVersion.empty()) {
+                    driver += L"（Windows " + gpu.driverVersion + L"）";
+                }
+            } else if (!gpu.driverVersion.empty()) {
+                driver = L"驱动版本 " + gpu.driverVersion;
+            }
+            DrawLeftEllipsis(graphics, driver, footerFont, faintBrush, margin, px(y + 44),
+                             innerWidth, px(18));
+            if (ShowCudaVersionLine(gpu)) {
+                const std::wstring cuda = gpu.cudaVersion.empty()
+                                              ? L"CUDA 版本不可用"
+                                              : L"CUDA 版本 " + gpu.cudaVersion;
+                DrawLeftEllipsis(graphics, cuda, footerFont, faintBrush, margin, px(y + 61),
+                                 innerWidth, px(18));
+            }
+            y += GpuBlockHeight(gpu);
         }
     }
 

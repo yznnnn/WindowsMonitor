@@ -40,6 +40,15 @@ struct GpuAdapterSample {
     bool utilizationValid = false;
     bool memoryValid = false;
     std::wstring name;
+    // Empty when Windows does not expose a driver version for this adapter.
+    std::wstring driverVersion;
+    // NVIDIA's public driver version, for example "560.94". Empty for other
+    // vendors and when the version cannot be determined.
+    std::wstring shortDriverVersion;
+    // The maximum CUDA version supported by the NVIDIA driver, for example
+    // "12.6". Empty for other vendors and when NVML is unavailable.
+    std::wstring cudaVersion;
+    std::uint32_t vendorId = 0;
     std::uint32_t luidHigh = 0;
     std::uint32_t luidLow = 0;
     double utilizationPercent = 0.0;

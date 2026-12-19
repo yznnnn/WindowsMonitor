@@ -416,6 +416,12 @@ void Recorder::WriteSample(const wm::Snapshot& s) {
         if (i != 0) line.push_back(',');
         line += "{\"name\":";
         line += JsonString(gpu.name);
+        line += ",\"driverVersion\":";
+        line += JsonString(gpu.driverVersion);
+        line += ",\"driverVersionShort\":";
+        line += JsonString(gpu.shortDriverVersion);
+        line += ",\"cudaVersion\":";
+        line += JsonString(gpu.cudaVersion);
         line += ",\"luidHigh\":";
         line += std::to_string(gpu.luidHigh);
         line += ",\"luidLow\":";

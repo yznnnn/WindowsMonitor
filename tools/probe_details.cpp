@@ -45,15 +45,19 @@ int main() {
     std::printf("\n");
     for (const wm::GpuAdapterSample& gpu : sample.gpus) {
         const std::string name = ToUtf8(gpu.name);
+        const std::string driverVersion = ToUtf8(gpu.driverVersion);
+        const std::string shortDriverVersion = ToUtf8(gpu.shortDriverVersion);
+        const std::string cudaVersion = ToUtf8(gpu.cudaVersion);
         std::printf(
             "gpu: %s | luid=%08lx:%08lx | util=%s%.1f | memValid=%d | dedicated=%llu / %llu | "
-            "shared=%llu\n",
+            "shared=%llu | driver=%s | short=%s | cuda=%s\n",
             name.c_str(), static_cast<unsigned long>(gpu.luidHigh),
             static_cast<unsigned long>(gpu.luidLow), gpu.utilizationValid ? "" : "(invalid) ",
             gpu.utilizationPercent, gpu.memoryValid ? 1 : 0,
             static_cast<unsigned long long>(gpu.dedicatedUsageBytes),
             static_cast<unsigned long long>(gpu.dedicatedVideoMemoryBytes),
-            static_cast<unsigned long long>(gpu.sharedUsageBytes));
+            static_cast<unsigned long long>(gpu.sharedUsageBytes), driverVersion.c_str(),
+            shortDriverVersion.c_str(), cudaVersion.c_str());
     }
     std::printf("network sampled=%d interfaces=%zu\n", network.sampled ? 1 : 0,
                 network.interfaces.size());

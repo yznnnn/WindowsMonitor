@@ -58,6 +58,7 @@ ctest --test-dir build --output-on-failure
 | `build\bin\LibreHardwareMonitorLib.dll`、`build\bin\HidSharp.dll` | 温度辅助进程依赖 |
 | `build\bin\wm_probe.exe`、`build\bin\wm_temp_probe.exe` | 诊断工具 |
 | `build\bin\wm_tests.exe` | 单元测试 |
+| `build\bin\wm_calibrate.exe` | 数据校准工具（受控负载 + JSONL 记录） |
 | `build\lib\libwm_core.a` | 静态库（中间产物） |
 
 构建中间文件仍在 `build\CMakeFiles` 和 `build\sensorhost`。MSVC 多配置生成器同样把可执行文件放到 `build\bin`。
@@ -76,7 +77,7 @@ ctest --test-dir build --output-on-failure
 
 温度监控默认关闭。右键托盘菜单勾选“温度监控”后，主程序会启动独立的 `WindowsMonitor.SensorHost.exe`。普通权限下可读取 GPU 温度；要读取 CPU 温度，请再选择“以管理员身份重启温度监控”并确认 UAC。辅助进程退出或主程序退出后管道关闭，辅助进程随之退出。温度会显示在详情弹窗和托盘悬停提示中。
 
-每网卡网速和 IP 地址只在详情弹窗可见或任务栏监控开启时采样；只显示迷你条时不会额外采样网速。任务栏监控条显示所有已连接且速率有效的网卡的合计上传/下载速率，不把断开或尚未建立基准的网卡计入；IP 仍只在详情弹窗中显示。新出现的网卡、重新连接的网卡或计数器归零后会先重建基准，第一帧显示“采样中…”，下一帧才显示速率，避免把累计计数或重置误算成瞬时尖峰。IP 只显示 DAD 状态为 Preferred 且仍在有效期内的地址；IPv6 链路本地地址附带 scope id（如 `%5`）。
+每网卡网速和 IP 地址只在详情弹窗可见或任务栏监控开启时采样；只显示迷你条时不会额外采样网速。任务栏监控条显示已连接且速率有效的**物理网卡**的合计上传/下载速率，不把断开或尚未建立基准的网卡计入。VPN 隧道、虚拟交换机等虚拟适配器看到的流量会被承载它的物理网卡重复计数，所以合计优先只统计 `HardwareInterface` 网卡；没有可用物理网卡时（例如虚拟机）才退回为所有已连接网卡求和。详情弹窗仍逐张网卡显示。新出现的网卡、重新连接的网卡或计数器归零后会先重建基准，第一帧显示“采样中…”，下一帧才显示速率，避免把累计计数或重置误算成瞬时尖峰。IP 只显示 DAD 状态为 Preferred 且仍在有效期内的地址；IPv6 链路本地地址附带 scope id（如 `%5`）。
 
 ## 资源实测
 
@@ -124,8 +125,9 @@ src/app/       托盘、详情弹窗、迷你条、每显示器任务栏监控�
 sensorhost/    C# 温度辅助进程源码
 third_party/   LibreHardwareMonitorLib / HidSharp 及其许可证
 tests/         核心计算、网速速率计算和快照缓冲区测试
-tools/         诊断探针（wm_probe、wm_temp_probe）
+tools/         诊断探针（wm_probe、wm_temp_probe）、校准工具（wm_calibrate、calibration/ 脚本）
 docs/design.md 架构、约束和后续阶段
+docs/calibration.md 数据校准报告
 ```
 
 ## 设计说明
@@ -133,11 +135,22 @@ docs/design.md 架构、约束和后续阶段
 - 主程序始终普通用户权限，不安装驱动，不使用 WMI 轮询。
 - 托盘常驻路径只做 1 Hz 的轻量采样，不在每次采样时格式化字符串或分配大量内存。
 - GPU 和每核 PDH 查询只在详情弹窗或迷你条可见时启用；两者都关闭后关闭查询，避免为未使用的功能付出开销。
-- 每网卡网速在详情弹窗可见或任务栏监控开启时通过 IP Helper 读取，使用 LUID 匹配适配器，避免把 WFP/QoS 过滤层当成多张网卡；任务栏只显示已连接网卡的合计速率。
+- 每网卡网速在详情弹窗可见或任务栏监控开启时通过 IP Helper 读取，使用 LUID 匹配适配器，避免把 WFP/QoS 过滤层当成多张网卡；任务栏合计优先只统计物理网卡（`HardwareInterface`），避免 VPN 隧道/虚拟交换机与物理网卡重复计数，没有物理网卡时回退到所有已连接网卡。
 - 迷你条使用 `WS_EX_NOACTIVATE`，点击/拖动不抢当前窗口焦点；检测到全屏应用或演示模式时自动隐藏。
 - 任务栏监控条为每个 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 维护一个无激活的透明子窗口，不占用任务栏按钮；主任务栏按 `TrayNotifyWnd` 定位，Windows 11 的副任务栏没有该窗口时按 88 逻辑像素的时钟区域回退定位。
 - 温度使用独立的可选 `SensorHost.exe`，不让主程序提权；它由 .NET Framework C# 编译，使用 LibreHardwareMonitorLib，普通权限可读取 GPU 温度，CPU 温度需要管理员权限（此时 LHM 可能加载其传感器驱动）。当前未使用 NativeAOT（本机没有 .NET SDK/MSVC 链接器）。
 
 详见 [docs/design.md](docs/design.md)。
+
+## 数据校准
+
+`wm_calibrate` 驱动生产代码同一个 `wm::Sampler`，用已知 CPU 负载、固定内存分配、限速流量和 D3D11 compute 负载做受控对照；`tools/calibration/` 提供离线分析、流量生成和 NVML 采样脚本。方法、结果与限制见 [docs/calibration.md](docs/calibration.md)，原始数据在 [calibration-data/](calibration-data/)。
+
+```powershell
+.\build\bin\wm_calibrate.exe cpu --out cpu.jsonl --baseline 8 --seconds 10 --sweep 3
+python tools\calibration\analyze.py cpu cpu.jsonl
+```
+
+注意：本机 Realtek 网卡的 `InOctets` 计数器约 0.4 秒批量刷新一次，单秒网速会随之有 ±30% 的跳动；几秒窗口平均后才收敛，详见校准报告。
 
 提交信息规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。

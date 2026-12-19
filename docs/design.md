@@ -86,7 +86,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 每个监控条是带 `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` 的子窗口。由于直接把带 `WS_EX_LAYERED` 的 `WS_CHILD` 窗口创建到 Explorer 任务栏下会失败，先创建隐藏的顶层 `WS_POPUP` 分层窗口，再 `SetParent` 到任务栏并设置 `WS_CHILD` 样式。窗口由本进程拥有，不注入代码、不安装全局钩子。
 - 横向任务栏：宽 176 逻辑像素，高度为任务栏高度减去上下各 2 逻辑像素，垂直居中。优先使用任务栏子窗口 `TrayNotifyWnd` 的左边缘作为通知区起点；Windows 11 副任务栏没有 `TrayNotifyWnd`，从右边缘留出 88 逻辑像素给时钟。每次采样重新读取任务栏和通知区矩形，任务栏图标宽度变化或 DPI 改变时自动重新定位。
 - 每个子窗口的 DPI 来自其任务栏宿主 `GetDpiForWindow`，同一程序在 100% / 125% / 150% 的屏幕上分别按各自 DPI 绘制。纵向任务栏有单列四行布局分支（当前环境未实测），放在通知区上方。
-- 横向布局为两行两列：左列 `↑` 上传、`↓` 下载，右列 `CPU: xx%`、`内存: xx%`。网络速率由 `AggregateNetworkRates` 对所有 `connected && ratesValid` 的网卡求和；没有有效速率时显示 `—`，不伪造 0。CPU / 内存无效时同样显示 `—`；暂停时显示“已暂停”。
+- 横向布局为两行两列：左列 `↑` 上传、`↓` 下载，右列 `CPU: xx%`、`内存: xx%`。网络速率由 `AggregateNetworkRates` 求和：优先只统计 `connected && ratesValid && hardware` 的物理网卡，避免 VPN 隧道/虚拟交换机的流量与承载它的物理网卡重复计数；没有可用物理网卡时退回为所有 `connected && ratesValid` 的网卡。没有有效速率时显示 `—`，不伪造 0。CPU / 内存无效时同样显示 `—`；暂停时显示“已暂停”。
 - 使用 GDI+ 绘制到 32 位预乘 alpha DIB，再通过 `UpdateLayeredWindow` 合成；文本颜色按 `HKCU\...\Themes\Personalize\SystemUsesLightTheme` 选择深色或浅色。若分层更新失败，回退为色键透明（`LWA_COLORKEY`）和单色位图文字。
 - 点击不激活：`WS_EX_NOACTIVATE`，`WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。左键向隐藏窗口发送被点击的监控条 HWND，用于以该条为锚点打开详情弹窗；右键打开与托盘相同的菜单。
 - `TaskbarCreated`（Explorer 重启）、`WM_DISPLAYCHANGE`、每次采样都会同步任务栏列表并重建失效窗口。任务栏自动隐藏或被全屏应用遮挡时由 Windows 自己隐藏子窗口，程序不再额外做全局全屏隐藏判断；锁屏/睡眠只暂停采样，不销毁监控条。

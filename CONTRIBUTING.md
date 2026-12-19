@@ -10,15 +10,15 @@
 
 - `type`：`feat`、`fix`、`perf`、`build`、`docs`、`test`、`refactor`、`chore`
 - `scope`（可选）：`core`、`metrics`、`ui`、`temp`、`build`、`docs`
-- `summary`：英文、小写开头、祈使句、不加结尾句号，尽量不超过 72 个字符
+- `summary`：中文（可使用英文技术名词），祈使句，不加结尾句号，尽量不超过 72 个字符
 - 需要说明背景、原因或影响时，在标题后空一行写正文；破坏性变更使用 `!` 并在正文说明
 
 示例：
 
 ```text
-feat(metrics): add per-core CPU and GPU PDH monitoring
-feat(ui): add optional topmost mini bar
-feat(temp): add optional LibreHardwareMonitor sensor host
-build: collect runnable artifacts in build/bin
-docs: document Conventional Commit conventions
+feat(metrics): 新增每核 CPU 与 GPU PDH 监控
+feat(ui): 新增可选置顶迷你条
+feat(temp): 新增可选 LibreHardwareMonitor 温度辅助进程
+build: 将可运行产物统一输出到 build/bin
+docs: 补充提交信息规范
 ```

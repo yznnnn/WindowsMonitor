@@ -128,3 +128,5 @@ docs/design.md 架构、约束和后续阶段
 - 温度使用独立的可选 `SensorHost.exe`，不让主程序提权；它由 .NET Framework C# 编译，使用 LibreHardwareMonitorLib，普通权限可读取 GPU 温度，CPU 温度需要管理员权限（此时 LHM 可能加载其传感器驱动）。当前未使用 NativeAOT（本机没有 .NET SDK/MSVC 链接器）。
 
 详见 [docs/design.md](docs/design.md)。
+
+提交信息规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。

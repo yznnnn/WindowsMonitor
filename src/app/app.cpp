@@ -2,6 +2,8 @@
 
 #include "app/autostart.h"
 #include "app/flyout.h"
+#include "app/mini_bar.h"
+#include "app/settings.h"
 #include "app/tray_icon.h"
 #include "app/win32_utils.h"
 #include "core/sampler.h"
@@ -24,6 +26,7 @@ enum : UINT {
     kCommandPause = 1002,
     kCommandAutostart = 1003,
     kCommandExit = 1004,
+    kCommandMiniBar = 1005,
 };
 
 constexpr wchar_t kMutexName[] = L"Local\\WindowsMonitor.SingleInstance";
@@ -104,6 +107,8 @@ bool App::Initialize() {
     UpdateTray(true);
     tray_->Add();
     sampler_->Start();
+    miniBarEnabled_ = LoadMiniBarSettings().enabled;
+    UpdateMiniBarAndDetails();
     return true;
 }
 
@@ -120,6 +125,7 @@ void App::Cleanup() {
         tray_->Remove();
         tray_.reset();
     }
+    miniBar_.reset();
     flyout_.reset();
     if (window_ != nullptr && IsWindow(window_)) {
         DestroyWindow(window_);
@@ -177,6 +183,23 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             ShowFlyout();
             return 0;
 
+        case kMiniBarClickMessage:
+            if (miniBar_ && miniBar_->IsVisible()) {
+                RECT anchor{};
+                if (GetWindowRect(miniBar_->Handle(), &anchor)) {
+                    ShowFlyout(&anchor);
+                } else {
+                    ShowFlyout();
+                }
+            } else {
+                ShowFlyout();
+            }
+            return 0;
+
+        case kMiniBarMenuMessage:
+            ShowContextMenu();
+            return 0;
+
         case WM_WTSSESSION_CHANGE:
             if (wParam == WTS_SESSION_LOCK) {
                 if (sampler_) {
@@ -184,6 +207,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 }
                 if (flyout_) {
                     flyout_->Hide();
+                }
+                if (miniBar_) {
+                    miniBar_->Hide();
                 }
             } else if (wParam == WTS_SESSION_UNLOCK) {
                 if (sampler_) {
@@ -199,6 +225,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 }
                 if (flyout_) {
                     flyout_->Hide();
+                }
+                if (miniBar_) {
+                    miniBar_->Hide();
                 }
             } else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
                 if (sampler_) {
@@ -249,12 +278,8 @@ void App::OnSnapshot() {
     UpdateTray(false);
     if (flyout_ && flyout_->IsVisible()) {
         flyout_->Update(latest_, paused_);
-        if (sampler_) {
-            sampler_->SetDetailsActive(true);
-        }
-    } else if (sampler_) {
-        sampler_->SetDetailsActive(false);
     }
+    UpdateMiniBarAndDetails();
 }
 
 std::wstring App::MakeTooltip() const {
@@ -352,12 +377,18 @@ RECT App::GetTrayAnchor(bool& anchorValid) const {
     return anchor;
 }
 
-void App::ShowFlyout() {
+void App::ShowFlyout(const RECT* anchorOverride) {
     if (!flyout_) {
         return;
     }
     bool anchorValid = false;
-    const RECT anchor = GetTrayAnchor(anchorValid);
+    RECT anchor{};
+    if (anchorOverride != nullptr) {
+        anchor = *anchorOverride;
+        anchorValid = true;
+    } else {
+        anchor = GetTrayAnchor(anchorValid);
+    }
     flyout_->Show(latest_, paused_, anchor, anchorValid);
     if (sampler_) {
         sampler_->SetDetailsActive(true);
@@ -371,6 +402,8 @@ void App::ShowContextMenu() {
     }
     AppendMenuW(menu, MF_STRING, kCommandShow, L"打开详情");
     AppendMenuW(menu, MF_STRING, kCommandPause, paused_ ? L"继续刷新" : L"暂停刷新");
+    AppendMenuW(menu, MF_STRING | (miniBarEnabled_ ? MF_CHECKED : MF_UNCHECKED),
+                kCommandMiniBar, L"显示迷你条");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (IsAutostartEnabled() ? MF_CHECKED : MF_UNCHECKED),
                 kCommandAutostart, L"开机启动");
@@ -412,6 +445,10 @@ void App::HandleMenuCommand(UINT command) {
             DestroyWindow(window_);
             break;
 
+        case kCommandMiniBar:
+            SetMiniBarEnabled(!miniBarEnabled_);
+            break;
+
         default:
             break;
     }
@@ -425,6 +462,47 @@ void App::SetPaused(bool paused) {
     UpdateTray(true);
     if (flyout_ && flyout_->IsVisible()) {
         flyout_->Update(latest_, paused_);
+    }
+    UpdateMiniBarAndDetails();
+}
+
+void App::SetMiniBarEnabled(bool enabled) {
+    miniBarEnabled_ = enabled;
+    SaveMiniBarEnabled(enabled);
+    if (enabled) {
+        if (!miniBar_) {
+            miniBar_ = std::make_unique<MiniBar>(instance_, window_, kMiniBarClickMessage,
+                                                  kMiniBarMenuMessage);
+        }
+    } else if (miniBar_) {
+        miniBar_->Hide();
+    }
+    UpdateMiniBarAndDetails();
+    if (flyout_ && flyout_->IsVisible()) {
+        flyout_->Update(latest_, paused_);
+    }
+}
+
+void App::UpdateMiniBarAndDetails() {
+    const bool fullscreen = miniBarEnabled_ && IsFullscreenOrPresentationActive();
+    if (miniBarEnabled_ && !fullscreen) {
+        if (!miniBar_) {
+            miniBar_ = std::make_unique<MiniBar>(instance_, window_, kMiniBarClickMessage,
+                                                  kMiniBarMenuMessage);
+        }
+        if (!miniBar_->IsVisible()) {
+            miniBar_->Show(latest_, paused_);
+        } else {
+            miniBar_->Update(latest_, paused_);
+        }
+    } else if (miniBar_) {
+        miniBar_->Hide();
+    }
+
+    if (sampler_) {
+        const bool detailsActive =
+            (flyout_ && flyout_->IsVisible()) || (miniBarEnabled_ && !fullscreen);
+        sampler_->SetDetailsActive(detailsActive);
     }
 }
 

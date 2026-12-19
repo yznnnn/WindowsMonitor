@@ -14,7 +14,8 @@ namespace wm {
 bool ParseGpuLuid(const wchar_t* instanceName, std::uint32_t& high, std::uint32_t& low);
 
 // Collects the more expensive, on-demand metrics: per-core CPU and GPU.
-// It owns a PDH query that is opened only while the details view is visible.
+// It owns a PDH query that is opened only while the details view or mini bar
+// is visible.
 class DetailsCollector {
 public:
     DetailsCollector() = default;

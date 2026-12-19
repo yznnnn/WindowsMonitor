@@ -1,0 +1,69 @@
+#include "app/settings.h"
+
+#include <windows.h>
+
+namespace wm {
+namespace {
+
+constexpr wchar_t kSettingsKey[] = L"Software\\WindowsMonitor";
+
+bool ReadDword(HKEY key, const wchar_t* name, DWORD& value) {
+    DWORD type = 0;
+    DWORD size = sizeof(value);
+    const LSTATUS status =
+        RegQueryValueExW(key, name, nullptr, &type, reinterpret_cast<BYTE*>(&value), &size);
+    return status == ERROR_SUCCESS && type == REG_DWORD && size == sizeof(DWORD);
+}
+
+void WriteDword(HKEY key, const wchar_t* name, DWORD value) {
+    RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value),
+                   sizeof(value));
+}
+
+}  // namespace
+
+MiniBarSettings LoadMiniBarSettings() {
+    MiniBarSettings settings;
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return settings;
+    }
+
+    DWORD enabled = 0;
+    if (ReadDword(key, L"MiniBarEnabled", enabled)) {
+        settings.enabled = enabled != 0;
+    }
+
+    DWORD x = 0;
+    DWORD y = 0;
+    if (ReadDword(key, L"MiniBarX", x) && ReadDword(key, L"MiniBarY", y)) {
+        settings.hasPosition = true;
+        settings.x = static_cast<int>(x);
+        settings.y = static_cast<int>(y);
+    }
+    RegCloseKey(key);
+    return settings;
+}
+
+void SaveMiniBarEnabled(bool enabled) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    WriteDword(key, L"MiniBarEnabled", enabled ? 1 : 0);
+    RegCloseKey(key);
+}
+
+void SaveMiniBarPosition(int x, int y) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    WriteDword(key, L"MiniBarX", static_cast<DWORD>(x));
+    WriteDword(key, L"MiniBarY", static_cast<DWORD>(y));
+    RegCloseKey(key);
+}
+
+}  // namespace wm

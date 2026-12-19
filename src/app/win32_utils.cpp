@@ -1,5 +1,6 @@
 #include "app/win32_utils.h"
 
+#include <shellapi.h>
 #include <strsafe.h>
 
 #include <algorithm>
@@ -87,6 +88,15 @@ std::wstring FormatBytes(std::uint64_t bytes, int decimals) {
                          static_cast<unsigned long long>(bytes));
     }
     return buffer;
+}
+
+bool IsFullscreenOrPresentationActive() {
+    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+    if (FAILED(SHQueryUserNotificationState(&state))) {
+        return false;
+    }
+    return state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN ||
+           state == QUNS_PRESENTATION_MODE;
 }
 
 }  // namespace wm

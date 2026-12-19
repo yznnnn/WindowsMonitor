@@ -10,6 +10,7 @@
 namespace wm {
 
 class Flyout;
+class MiniBar;
 class Sampler;
 class TrayIcon;
 
@@ -27,6 +28,8 @@ private:
     static constexpr wchar_t kHiddenClassName[] = L"WindowsMonitor.HiddenWindow";
     static constexpr UINT kTrayMessage = WM_APP + 1;
     static constexpr UINT kShowMessage = WM_APP + 3;
+    static constexpr UINT kMiniBarClickMessage = WM_APP + 4;
+    static constexpr UINT kMiniBarMenuMessage = WM_APP + 5;
     static constexpr UINT kTrayIconId = 1;
 
     static LRESULT CALLBACK HiddenWindowProc(HWND window, UINT message, WPARAM wParam,
@@ -38,10 +41,12 @@ private:
     void OnSnapshot();
     void UpdateTray(bool forceIcon);
     void UpdateTrayIcon(bool force);
-    void ShowFlyout();
+    void ShowFlyout(const RECT* anchorOverride = nullptr);
     void ShowContextMenu();
     void HandleMenuCommand(UINT command);
     void SetPaused(bool paused);
+    void SetMiniBarEnabled(bool enabled);
+    void UpdateMiniBarAndDetails();
     RECT GetTrayAnchor(bool& anchorValid) const;
     std::wstring MakeTooltip() const;
 
@@ -54,6 +59,7 @@ private:
     std::unique_ptr<Sampler> sampler_;
     std::unique_ptr<TrayIcon> tray_;
     std::unique_ptr<Flyout> flyout_;
+    std::unique_ptr<MiniBar> miniBar_;
 
     ULONG_PTR gdiplusToken_ = 0;
     bool gdiplusStarted_ = false;
@@ -61,6 +67,7 @@ private:
     Snapshot latest_{};
     bool hasSnapshot_ = false;
     bool paused_ = false;
+    bool miniBarEnabled_ = false;
     int lastIconBucket_ = -1;
 };
 

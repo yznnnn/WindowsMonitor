@@ -1,0 +1,587 @@
+#include "ui/flyout_render_internal.h"
+
+#include <strsafe.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace wm {
+void AddHit(RenderContext& c, float left, float top, float right, float bottom, int command,
+            int value) {
+    FlyoutHitTarget hit;
+    hit.left = left;
+    hit.top = top;
+    hit.right = right;
+    hit.bottom = bottom;
+    hit.command = command;
+    hit.value = value;
+    c.hits.push_back(hit);
+}
+
+void DrawCard(RenderContext& c, float x, float y, float width, float height) {
+    paint::FillRoundedRect(c.g, x + 0.5f, y + 0.5f, width - 1.0f, height - 1.0f, kCardRadius,
+                           c.p.card);
+    paint::DrawRoundedOutline(c.g, x + 0.5f, y + 0.5f, width - 1.0f, height - 1.0f, kCardRadius,
+                              c.p.rule, 1.0f);
+}
+
+void DrawSeparator(Graphics& g, float x1, float y1, float x2, float y2, const Color& color) {
+    Gdiplus::Pen pen(color, 1.0f);
+    g.DrawLine(&pen, x1, y1, x2, y2);
+}
+
+std::wstring FormatUsedMemoryLine(const Snapshot& snapshot) {
+    if (!snapshot.memory.valid) {
+        return L"采样中…";
+    }
+    const double used = static_cast<double>(snapshot.memory.usedBytes) / 1073741824.0;
+    const double total = static_cast<double>(snapshot.memory.totalBytes) / 1073741824.0;
+    wchar_t buffer[96]{};
+    StringCchPrintfW(buffer, _countof(buffer), L"已用 %.1f / %.1f GB", used, total);
+    return buffer;
+}
+
+std::wstring JoinStrings(const std::vector<std::wstring>& values, const wchar_t* separator) {
+    std::wstring result;
+    for (const std::wstring& value : values) {
+        if (value.empty()) {
+            continue;
+        }
+        if (!result.empty()) {
+            result += separator;
+        }
+        result += value;
+    }
+    return result;
+}
+
+void DrawPercentGroup(RenderContext& c, float x, float baseline, const std::wstring& number,
+                      bool showPercent, bool gpuStyle) {
+    Font& numberFont = gpuStyle ? c.fonts.gpuValue : c.fonts.hero;
+    Font& unitFont = gpuStyle ? c.fonts.gpuUnit : c.fonts.heroUnit;
+    const Color numberColor = showPercent ? c.p.white : c.p.mid;
+    paint::DrawTextAt(c.g, number, numberFont, numberColor, x, baseline);
+    if (showPercent) {
+        const float width = paint::MeasureText(c.g, number, numberFont);
+        paint::DrawTextAt(c.g, L"%", unitFont, c.p.mid, x + width + 3.0f, baseline);
+    }
+}
+
+void DrawTemperatureInline(RenderContext& c, const ThermalState& state, float iconCenterX,
+                           float textX, float baseline) {
+    if (!state.hasReading) {
+        return;
+    }
+    const Color color = ThermalColor(c.p, state.band);
+    paint::DrawIcon(c.g, paint::Icon::Temp, iconCenterX, baseline - 5.0f, 16.0f, color, 2.0f);
+    wchar_t value[32]{};
+    StringCchPrintfW(value, _countof(value), L"%.0f°C", state.celsius);
+    paint::DrawTextAt(c.g, value, c.fonts.temperature, color, textX, baseline);
+}
+
+std::wstring ThermalDetailText(const ThermalState& state) {
+    if (!state.hasReading) {
+        return {};
+    }
+    wchar_t number[32]{};
+    StringCchPrintfW(number, _countof(number), L"%.0f°C", state.celsius);
+    return std::wstring(number) + L" · " + ThermalBandDescription(state.band);
+}
+
+std::wstring HzLabel(const UiSettings& settings) {
+    const double hz = 1000.0 / static_cast<double>(settings.intervalMs);
+    wchar_t buffer[32]{};
+    if (std::fabs(hz - std::round(hz)) < 0.01) {
+        StringCchPrintfW(buffer, _countof(buffer), L"%.0f Hz", hz);
+    } else {
+        StringCchPrintfW(buffer, _countof(buffer), L"%.1f Hz", hz);
+    }
+    return buffer;
+}
+
+std::wstring PageTitle(const FlyoutPage page, const Snapshot& snapshot, int detailGpu) {
+    switch (page) {
+        case FlyoutPage::Cpu:
+            return L"CPU";
+        case FlyoutPage::Memory:
+            return L"内存";
+        case FlyoutPage::Gpu: {
+            if (detailGpu >= 0 && static_cast<std::size_t>(detailGpu) < snapshot.gpus.size()) {
+                const GpuAdapterSample& gpu = snapshot.gpus[static_cast<std::size_t>(detailGpu)];
+                return L"GPU " + std::to_wstring(detailGpu + 1) +
+                       (IsIntegratedGpu(gpu) ? L" · 集成显卡" : L" · 独立显卡");
+            }
+            return L"GPU";
+        }
+        case FlyoutPage::Network:
+            return L"网络";
+        case FlyoutPage::Self:
+            return L"自身开销";
+        case FlyoutPage::Settings:
+            return L"显示设置";
+        case FlyoutPage::Main:
+        default:
+            return L"WindowsMonitor";
+    }
+}
+
+void DrawHeader(RenderContext& c, FlyoutPage page) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    if (page == FlyoutPage::Main) {
+        paint::DrawLogo(g, 18.0f, 18.0f, 30.0f);
+        paint::DrawTextAt(g, L"WindowsMonitor", f.brand, p.white, 61.0f, 37.0f);
+    } else {
+        AddHit(c, 12.0f, 12.0f, 48.0f, 48.0f, kHitBack);
+        paint::DrawIcon(g, paint::Icon::Back, 30.0f, 30.0f, 21.0f, p.white);
+        paint::DrawTextAt(g, PageTitle(page, c.snap, c.detailGpu), f.pageTitle, p.white, 56.0f,
+                          37.0f);
+    }
+
+    SolidBrush statusDot(c.paused ? p.hot : p.live);
+    g.FillEllipse(&statusDot, 297.5f, 26.5f, 7.0f, 7.0f);
+    paint::DrawTextAt(g, c.paused ? L"暂停" : L"实时", f.status, p.mid, 312.0f, 34.5f);
+    SolidBrush separatorDot(p.muted);
+    g.FillEllipse(&separatorDot, 342.0f, 29.0f, 2.0f, 2.0f);
+    paint::DrawTextAt(g, HzLabel(c.settings), f.status, p.mid, 351.0f, 34.5f);
+    DrawSeparator(g, 399.0f, 22.0f, 399.0f, 38.0f, p.rule);
+
+    AddHit(c, 407.0f, 13.0f, 441.0f, 47.0f, kHitPause);
+    paint::DrawIcon(g, c.paused ? paint::Icon::Play : paint::Icon::Pause, 424.0f, 30.0f, 18.0f,
+                    p.mid, c.paused ? 2.0f : 3.4f);
+
+    AddHit(c, 453.0f, 13.0f, 495.0f, 47.0f, kHitSettingsToggle);
+    paint::DrawIcon(g, page == FlyoutPage::Settings ? paint::Icon::Close : paint::Icon::Settings,
+                    474.0f, 30.0f, 20.0f, p.mid);
+}
+
+void DrawTopCard(RenderContext& c, bool cpu, float ox, float oy) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const GraphicsState state = g.Save();
+    g.TranslateTransform(ox, oy);
+
+    DrawCard(c, 0.0f, 0.0f, 235.0f, kPrimaryHeight);
+    AddHit(c, ox, oy, ox + 235.0f, oy + kPrimaryHeight, cpu ? kHitCpu : kHitMemory);
+
+    const Color accent = cpu ? p.cpu : p.ram;
+    paint::DrawIcon(g, cpu ? paint::Icon::Cpu : paint::Icon::Ram, 26.0f, 26.0f, 20.0f, accent);
+    paint::DrawTextAt(g, cpu ? L"CPU" : L"内存", f.cardTitle, p.white, 44.0f, 31.0f);
+    paint::DrawIcon(g, paint::Icon::ArrowRight, 213.0f, 26.0f, 14.0f, p.muted);
+
+    if (cpu) {
+        std::wstring number = L"—";
+        bool showPercent = false;
+        if (c.snap.cpu.valid) {
+            number = FormatFixed(c.snap.cpu.percent, 1);
+            showPercent = true;
+        }
+        DrawPercentGroup(c, 16.0f, 74.0f, number, showPercent, false);
+        const ThermalState thermal = ResolveCpuThermal(c.snap, c.hardware);
+        DrawTemperatureInline(c, thermal, 164.0f, 175.0f, 71.0f);
+        const std::wstring model = c.hardware != nullptr && !c.hardware->cpu.name.empty()
+                                       ? c.hardware->cpu.name
+                                       : L"CPU 型号不可用";
+        paint::DrawTextAt(g, paint::Ellipsize(g, model, f.model, 198.0f), f.model, p.mid, 17.0f,
+                          97.0f);
+    } else {
+        std::wstring number = L"—";
+        bool showPercent = false;
+        if (const auto memoryPercent = MemoryUsagePercent(c.snap)) {
+            number = FormatFixed(*memoryPercent, 1);
+            showPercent = true;
+        }
+        DrawPercentGroup(c, 16.0f, 74.0f, number, showPercent, false);
+        paint::DrawTextAt(g, FormatUsedMemoryLine(c.snap), f.model, p.mid, 17.0f, 97.0f);
+    }
+
+    const double range = static_cast<double>(c.settings.panelHistorySec);
+    std::vector<HistoryReading> series;
+    if (cpu) {
+        series = c.history.Series(HistorySeries::Cpu, 0, range);
+    } else {
+        series = c.history.Series(HistorySeries::Memory, 0, range);
+    }
+    paint::DrawSparkline(g, series, RectF(17.0f, 105.0f, 200.0f, 54.0f), range, 100.0, accent,
+                         p.muted, true, 1.9f, true, c.gapSeconds);
+    g.Restore(state);
+}
+
+void DrawVramValue(RenderContext& c, const GpuAdapterSample& gpu, float x, float baseline) {
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    if (!c.snap.detailsSampled) {
+        paint::DrawTextAt(c.g, L"—", f.fieldValue, p.mid, x, baseline);
+        return;
+    }
+    if (!gpu.memoryValid) {
+        paint::DrawTextAt(c.g, L"显存不可用", f.note, p.muted, x, baseline);
+        return;
+    }
+    std::wstring usedText = FormatBytes(gpu.dedicatedUsageBytes, 1);
+    std::wstring usedNumber;
+    std::wstring usedUnit;
+    SplitValueUnit(usedText, usedNumber, usedUnit);
+    paint::DrawTextAt(c.g, usedNumber, f.fieldValue, p.white, x, baseline);
+    float cursor = x + paint::MeasureText(c.g, usedNumber, f.fieldValue);
+    if (!usedUnit.empty()) {
+        const std::wstring unitSuffix = L" " + usedUnit;
+        paint::DrawTextAt(c.g, unitSuffix, f.fieldSuffix, p.mid, cursor, baseline);
+        cursor += paint::MeasureText(c.g, unitSuffix, f.fieldSuffix);
+    }
+    if (gpu.dedicatedVideoMemoryBytes > 0) {
+        const std::wstring totalSuffix =
+            L" / " + FormatBytes(gpu.dedicatedVideoMemoryBytes, 1);
+        paint::DrawTextAt(c.g, totalSuffix, f.fieldSuffix, p.mid, cursor, baseline);
+    }
+}
+
+void DrawGpuCard(RenderContext& c, float top, double windowSeconds) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const std::size_t count = c.snap.gpus.size();
+    const std::size_t rows = std::max(count, c.gpuRowSlots);
+    DrawCard(c, kCardLeft, top, kCardWidth, static_cast<float>(rows) * kGpuRowHeight);
+
+    if (count == 0) {
+        for (std::size_t i = 0; i < rows; ++i) {
+            const float rowTop = top + static_cast<float>(i) * kGpuRowHeight;
+            const GraphicsState state = g.Save();
+            g.TranslateTransform(kCardLeft, rowTop);
+            if (i != 0) {
+                DrawSeparator(g, 17.0f, 0.0f, 463.0f, 0.0f, p.rule);
+            }
+            paint::DrawIcon(g, paint::Icon::Gpu, 26.0f, 24.0f, 20.0f, p.gpu);
+            paint::DrawTextAt(g, L"GPU " + std::to_wstring(i + 1), f.gpuTitle, p.white, 44.0f,
+                              29.0f);
+            paint::DrawTextAt(g, c.snap.detailsSampled ? L"不可用" : L"采样中…", f.model, p.mid,
+                              144.0f, 28.5f);
+            paint::DrawIcon(g, paint::Icon::ArrowRight, 458.0f, 24.0f, 14.0f, p.muted);
+            paint::DrawTextAt(g, L"—", f.gpuValue, p.mid, 17.0f, 74.0f);
+            g.Restore(state);
+        }
+        return;
+    }
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const GpuAdapterSample& gpu = c.snap.gpus[i];
+        const float rowTop = top + static_cast<float>(i) * kGpuRowHeight;
+        const GraphicsState state = g.Save();
+        g.TranslateTransform(kCardLeft, rowTop);
+
+        AddHit(c, kCardLeft, rowTop, kCardLeft + kCardWidth, rowTop + kGpuRowHeight, kHitGpu,
+               static_cast<int>(i));
+        if (i != 0) {
+            DrawSeparator(g, 17.0f, 0.0f, 463.0f, 0.0f, p.rule);
+        }
+
+        paint::DrawIcon(g, paint::Icon::Gpu, 26.0f, 24.0f, 20.0f, p.gpu);
+        paint::DrawTextAt(g, L"GPU " + std::to_wstring(i + 1), f.gpuTitle, p.white, 44.0f, 29.0f);
+
+        const bool integrated = IsIntegratedGpu(gpu);
+        paint::FillRoundedRect(g, 97.0f, 14.0f, 36.0f, 19.0f, 5.0f, WithAlpha(p.gpu, 28));
+        paint::DrawTextAt(g, integrated ? L"核显" : L"独显", f.badge, p.gpu, 115.0f, 27.8f,
+                          paint::HAlign::Center);
+        paint::DrawTextAt(g, paint::Ellipsize(g, gpu.name, f.model, 292.0f), f.model, p.mid,
+                          144.0f, 28.5f);
+        paint::DrawIcon(g, paint::Icon::ArrowRight, 458.0f, 24.0f, 14.0f, p.muted);
+
+        std::wstring number = L"—";
+        bool showPercent = false;
+        if (c.snap.detailsSampled && gpu.utilizationValid) {
+            number = FormatFixed(gpu.utilizationPercent, 0);
+            showPercent = true;
+        }
+        DrawPercentGroup(c, 17.0f, 74.0f, number, showPercent, true);
+        const ThermalState thermal = ResolveGpuThermal(c.snap, i);
+        DrawTemperatureInline(c, thermal, 101.0f, 112.0f, 71.0f);
+
+        const std::uint64_t key = GpuHistoryKey(gpu.luidHigh, gpu.luidLow, i);
+        const std::vector<HistoryReading> series =
+            c.history.Series(HistorySeries::Gpu, key, windowSeconds);
+        paint::DrawSparkline(g, series, RectF(175.0f, 39.0f, 133.0f, 37.0f), windowSeconds, 100.0,
+                             p.gpu, p.muted, false, 1.55f, true, c.gapSeconds);
+        DrawSeparator(g, 330.0f, 45.0f, 330.0f, 77.0f, p.rule);
+        paint::DrawTextAt(g, L"显存", f.fieldLabel, p.muted, 350.0f, 54.0f);
+        DrawVramValue(c, gpu, 350.0f, 75.0f);
+        g.Restore(state);
+    }
+}
+
+void DrawRateColumn(RenderContext& c, bool download, float x, float top) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const NetworkInterfaceSample* network = PrimaryNetwork(c.snap);
+    const bool connected = network != nullptr && network->connected;
+    const bool valid = connected && network->ratesValid;
+    const Color ink = download ? p.down : p.up;
+    paint::DrawIcon(g, download ? paint::Icon::Down : paint::Icon::Up, x + 7.0f, top + 54.0f,
+                    15.0f, ink, 2.4f);
+    paint::DrawTextAt(g, download ? L"下载" : L"上传", f.model, p.mid, x + 21.0f, top + 58.5f);
+    std::wstring number = L"—";
+    std::wstring unit;
+    if (valid) {
+        SplitValueUnit(FormatByteRate(download ? network->receiveBytesPerSecond
+                                               : network->transmitBytesPerSecond),
+                       number, unit);
+    }
+    paint::DrawTextAt(g, number, f.netValue, p.white, x, top + 84.0f);
+    if (!unit.empty()) {
+        const float numberWidth = paint::MeasureText(g, number, f.netValue);
+        paint::DrawTextAt(g, unit, f.netUnit, p.mid, x + numberWidth + 4.0f, top + 84.0f);
+    }
+    const std::vector<HistoryReading> series =
+        c.history.Series(download ? HistorySeries::Download : HistorySeries::Upload, 0,
+                         static_cast<double>(c.settings.panelHistorySec));
+    const double maxValue = download ? kDownloadSparkMax : kUploadSparkMax;
+    paint::DrawSparkline(g, series, RectF(x + 108.0f, top + 47.0f, 95.0f, 36.0f),
+                         static_cast<double>(c.settings.panelHistorySec), maxValue, ink, p.muted,
+                         false, 1.45f, false, c.gapSeconds);
+}
+
+void DrawNetworkCard(RenderContext& c, float top) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const GraphicsState state = g.Save();
+    g.TranslateTransform(kCardLeft, top);
+    DrawCard(c, 0.0f, 0.0f, kCardWidth, kNetworkHeight);
+    AddHit(c, kCardLeft, top, kCardLeft + kCardWidth, top + kNetworkHeight, kHitNetwork);
+
+    const NetworkInterfaceSample* network = PrimaryNetwork(c.snap);
+    paint::DrawIcon(g, paint::Icon::Wifi, 26.0f, 23.0f, 20.0f, p.down, 2.2f);
+    paint::DrawTextAt(g, L"网络", f.netTitle, p.white, 44.0f, 28.0f);
+    std::wstring name = L"";
+    if (network != nullptr) {
+        name = network->name.empty() ? network->description : network->name;
+    } else if (!c.snap.networkSampled) {
+        name = L"采样中…";
+    }
+    if (!name.empty()) {
+        paint::DrawTextAt(g, paint::Ellipsize(g, name, f.model, 260.0f), f.model, p.mid, 86.0f,
+                          28.0f);
+    }
+    if (network != nullptr && !network->connected) {
+        const float nameWidth = paint::MeasureText(g, paint::Ellipsize(g, name, f.model, 260.0f),
+                                                   f.model);
+        paint::FillRoundedRect(g, 86.0f + nameWidth + 7.0f, 14.0f, 52.0f, 18.0f, 9.0f,
+                               WithAlpha(p.muted, 24));
+        paint::DrawIcon(g, paint::Icon::BrokenLink, 86.0f + nameWidth + 17.0f, 23.0f, 12.0f,
+                        p.muted);
+        paint::DrawTextAt(g, L"已断开", f.badge, p.muted, 86.0f + nameWidth + 26.0f, 27.0f);
+    }
+    paint::DrawIcon(g, paint::Icon::ArrowRight, 458.0f, 23.0f, 14.0f, p.muted);
+
+    // Rate columns: download starts at card-local X=17, upload at X=259.
+    DrawRateColumn(c, true, 17.0f, 0.0f);
+    DrawSeparator(g, 240.0f, 46.0f, 240.0f, 84.0f, p.rule);
+    DrawRateColumn(c, false, 259.0f, 0.0f);
+    DrawSeparator(g, 17.0f, 97.0f, 463.0f, 97.0f, p.rule);
+
+    const bool connected = network != nullptr && network->connected;
+    if (network == nullptr) {
+        paint::DrawTextAt(g, c.snap.networkSampled ? L"不可用" : L"采样中…", f.model, p.muted,
+                          17.0f, 120.0f);
+    } else if (!connected) {
+        paint::DrawTextAt(g, L"已断开", f.model, p.muted, 17.0f, 120.0f);
+    } else {
+        const std::wstring ipv4 = JoinStrings(network->ipv4Addresses, L" / ");
+        const std::wstring ipv6 = JoinStrings(network->ipv6Addresses, L" / ");
+        if (ipv4.empty() && ipv6.empty()) {
+            paint::DrawTextAt(g, L"无 IP 地址", f.model, p.muted, 17.0f, 120.0f);
+        } else {
+            if (!ipv4.empty()) {
+                paint::DrawTextAt(g, L"IPv4", f.note, p.muted, 17.0f, 120.0f);
+                paint::DrawTextAt(g, paint::Ellipsize(g, ipv4, f.model, 184.0f), f.model, p.white,
+                                  55.0f, 120.0f);
+            }
+            if (!ipv6.empty()) {
+                paint::DrawTextAt(g, L"IPv6", f.note, p.muted, 259.0f, 120.0f);
+                paint::DrawTextAt(g, paint::Ellipsize(g, ipv6, f.model, 166.0f), f.model, p.white,
+                                  296.0f, 120.0f);
+            }
+        }
+    }
+    g.Restore(state);
+}
+
+void DrawFooter(RenderContext& c, float panelHeight) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const float top = panelHeight - 35.0f;
+    AddHit(c, 14.0f, top, 309.0f, top + 32.0f, kHitSelf);
+    paint::DrawIcon(g, paint::Icon::Pulse, 27.0f, top + 16.0f, 15.0f, p.muted);
+    paint::DrawTextAt(g, L"自身开销", f.footer, p.muted, 43.0f, top + 20.0f);
+
+    std::wstring selfCpu = L"—";
+    if (c.snap.self.valid) {
+        selfCpu = FormatFixed(c.snap.self.cpuPercent, 2) + L"%";
+    }
+    paint::DrawTextAt(g, L"CPU  " + selfCpu, f.footer, p.mid, 106.0f, top + 20.0f);
+    SolidBrush separatorDot(p.muted);
+    g.FillEllipse(&separatorDot, 181.0f - 1.1f, top + 16.0f - 1.1f, 2.2f, 2.2f);
+    paint::DrawTextAt(g, L"内存  " + FormatBytes(c.snap.self.privateBytes, 1), f.footer, p.mid,
+                      193.0f, top + 20.0f);
+    paint::DrawIcon(g, paint::Icon::ArrowRight, 275.0f, top + 16.0f, 12.0f, p.muted);
+
+    AddHit(c, 394.0f, top, 498.0f, top + 32.0f, kHitRange);
+    paint::DrawIcon(g, paint::Icon::Clock, 433.0f, top + 16.0f, 14.0f, p.muted);
+    paint::DrawTextAt(g, L"近 " + std::to_wstring(c.settings.panelHistorySec) + L" 秒", f.footer,
+                      p.muted, 490.0f, top + 20.0f, paint::HAlign::Right);
+}
+
+void DrawInfoRows(RenderContext& c, float y, const std::vector<InfoRow>& rows, float rowHeight) {
+    if (rows.empty() || rowHeight <= 0.0f) {
+        return;
+    }
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    DrawCard(c, 16.0f, y, 480.0f, static_cast<float>(rows.size()) * rowHeight);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const float rowY = y + static_cast<float>(i) * rowHeight;
+        if (i != 0) {
+            DrawSeparator(g, 34.0f, rowY, 478.0f, rowY, p.rule);
+        }
+        const float baseline = rowY + rowHeight / 2.0f + 4.8f;
+        const std::wstring value = paint::Ellipsize(g, rows[i].value, f.info, 300.0f);
+        const float valueWidth = paint::MeasureText(g, value, f.info);
+        const float nameMax = std::max(30.0f, 444.0f - valueWidth - 16.0f);
+        paint::DrawTextAt(g, paint::Ellipsize(g, rows[i].name, f.info, nameMax), f.info, p.mid,
+                          34.0f, baseline);
+        paint::DrawTextAt(g, value, f.info, rows[i].color, 478.0f, baseline, paint::HAlign::Right);
+    }
+}
+
+void DrawSection(RenderContext& c, float y, const std::wstring& title, const std::wstring& tail) {
+    paint::DrawTextAt(c.g, title, c.fonts.sectionTitle, c.p.mid, 19.0f, y);
+    if (!tail.empty()) {
+        paint::DrawTextAt(c.g, tail, c.fonts.sectionTail, c.p.muted, 492.0f, y,
+                          paint::HAlign::Right);
+    }
+}
+
+void DrawGraphCard(RenderContext& c, float y, float height, const std::wstring& label,
+                   const std::wstring& stat, const Color& statColor,
+                   const std::vector<HistoryReading>& series, double maxValue,
+                   const std::wstring& maxLabel) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    DrawCard(c, 16.0f, y, 480.0f, height);
+    paint::DrawTextAt(g, label, f.graphTitle, p.white, 34.0f, y + 30.0f);
+    paint::DrawTextAt(g, stat, f.graphStat, statColor, 478.0f, y + 31.0f, paint::HAlign::Right);
+    paint::DrawTextAt(g, maxLabel, f.scale, p.muted, 34.0f, y + 55.0f);
+    const double range = static_cast<double>(c.settings.panelHistorySec);
+    paint::DrawSparkline(g, series, RectF(34.0f, y + 58.0f, 444.0f, height - 90.0f), range,
+                         maxValue, statColor, p.muted, true, 2.0f, true, c.gapSeconds);
+    paint::DrawTextAt(g, std::to_wstring(c.settings.panelHistorySec) + L" 秒前", f.note, p.muted,
+                      34.0f, y + height - 13.0f);
+    paint::DrawTextAt(g, c.paused ? L"暂停时" : L"现在", f.note, p.muted, 478.0f,
+                      y + height - 13.0f, paint::HAlign::Right);
+}
+
+std::wstring PercentStat(bool valid, double value, int decimals) {
+    if (!valid) {
+        return L"—";
+    }
+    return FormatFixed(value, decimals) + L"%";
+}
+
+void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& hits) {
+    Graphics& graphics = input.graphics;
+    const Palette palette = MakePalette(input.lightTheme);
+    UiFonts fonts;
+    hits.clear();
+
+    const float panelWidth = static_cast<float>(input.pixelWidth) / input.scale;
+    const float panelHeight = static_cast<float>(input.pixelHeight) / input.scale;
+
+    // Fill the full client first so the outermost pixel row never retains
+    // uninitialised/recycled bitmap memory. SetWindowRgn provides the rounded
+    // window silhouette.
+    graphics.Clear(palette.bg);
+    paint::FillRoundedRect(graphics, 0.0f, 0.0f, panelWidth, panelHeight, kWindowRadius,
+                           palette.bg);
+    paint::DrawRoundedOutline(graphics, 0.5f, 0.5f, panelWidth - 1.0f, panelHeight - 1.0f,
+                              kWindowRadius, palette.outline, 1.0f);
+
+    RenderContext context{graphics,
+                          fonts,
+                          palette,
+                          input.snapshot,
+                          input.history,
+                          input.settings,
+                          input.hardware,
+                          input.paused,
+                          input.lightTheme,
+                          input.detailGpu,
+                          input.gpuRowSlots,
+                          hits,
+                          input.gapSeconds,
+                          input.networkScroll};
+
+    DrawHeader(context, input.page);
+    const bool clippedScrollView = input.page == FlyoutPage::Network;
+    if (clippedScrollView) {
+        RECT textClip{0, static_cast<LONG>(std::lround(kScrollViewportTop * input.scale)),
+                      input.pixelWidth, input.pixelHeight};
+        paint::SetGdiTextClip(&textClip);
+    }
+    switch (input.page) {
+        case FlyoutPage::Main: {
+            DrawTopCard(context, true, 16.0f, 60.0f);
+            DrawTopCard(context, false, 261.0f, 60.0f);
+            const float gpuTop = 242.0f;
+            DrawGpuCard(context, gpuTop, static_cast<double>(input.settings.panelHistorySec));
+            const float rows = static_cast<float>(input.gpuRowSlots);
+            const float networkTop = gpuTop + rows * kGpuRowHeight + 10.0f;
+            DrawNetworkCard(context, networkTop);
+            DrawFooter(context, panelHeight);
+            break;
+        }
+        case FlyoutPage::Cpu:
+            DrawCpuDetail(context);
+            break;
+        case FlyoutPage::Memory:
+            DrawRamDetail(context);
+            break;
+        case FlyoutPage::Gpu:
+            DrawGpuDetail(context);
+            break;
+        case FlyoutPage::Network:
+            DrawNetworkDetail(context);
+            break;
+        case FlyoutPage::Self:
+            DrawSelfDetail(context);
+            break;
+        case FlyoutPage::Settings:
+            DrawSettingsDetail(context);
+            break;
+    }
+    if (clippedScrollView) {
+        paint::SetGdiTextClip(nullptr);
+    }
+
+    if (input.hoverCommand != 0) {
+        for (const FlyoutHitTarget& hit : hits) {
+            if (hit.command == input.hoverCommand && hit.value == input.hoverValue) {
+                const float height = hit.bottom - hit.top;
+                const float radius = height >= 44.0f ? 12.0f : 8.0f;
+                paint::FillRoundedRect(graphics, hit.left, hit.top, hit.right - hit.left,
+                                       hit.bottom - hit.top, radius, WithAlpha(palette.accent, 18));
+                break;
+            }
+        }
+    }
+}
+
+}  // namespace wm

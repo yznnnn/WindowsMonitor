@@ -1,0 +1,486 @@
+#include "ui/flyout_render_internal.h"
+
+#include "wm_version.h"
+
+#include <strsafe.h>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+namespace wm {
+void DrawCpuDetail(RenderContext& c) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const double range = static_cast<double>(c.settings.panelHistorySec);
+    DrawGraphCard(c, 60.0f, 155.0f, L"CPU 占用率",
+                  PercentStat(c.snap.cpu.valid, c.snap.cpu.percent, 1), p.cpu,
+                  c.history.Series(HistorySeries::Cpu, 0, range), 100.0, L"100%");
+
+    std::wstring cpuName;
+    if (c.hardware != nullptr) {
+        cpuName = c.hardware->cpu.name;
+        if (cpuName.empty()) {
+            cpuName = c.hardware->cpu.fullName;
+        }
+    }
+    if (cpuName.empty()) {
+        cpuName = L"不可用";
+    }
+    const ThermalState thermal = ResolveCpuThermal(c.snap, c.hardware);
+    std::vector<InfoRow> rows;
+    rows.push_back({L"处理器", cpuName, p.white});
+    if (thermal.hasReading) {
+        std::wstring label = L"封装温度";
+        if (!thermal.sensor.empty()) {
+            label += L" · " + thermal.sensor;
+        }
+        rows.push_back({label, ThermalDetailText(thermal), ThermalColor(p, thermal.band)});
+    } else {
+        rows.push_back({L"封装温度", ThermalUnavailableReason(c.snap), p.muted});
+    }
+    DrawInfoRows(c, 225.0f, rows, 39.0f);
+
+    const std::size_t totalCores = c.snap.cores.size();
+    const int visible = static_cast<int>(std::min<std::size_t>(totalCores, kMaxVisibleCores));
+    DrawSection(c, 337.0f,
+                totalCores == 0 ? L"逻辑处理器"
+                                : std::to_wstring(totalCores) + L" 个逻辑处理器",
+                L"占用率  0 – 100%");
+    DrawCard(c, 16.0f, 350.0f, 480.0f, 202.0f);
+    if (visible == 0) {
+        paint::DrawTextAt(g, c.snap.detailsSampled ? L"不可用" : L"采样中…", f.model, p.muted,
+                          34.0f, 385.0f);
+        return;
+    }
+    const int columns = visible > 32 ? 32 : std::min(16, visible);
+    const int rowsCount = (visible + columns - 1) / columns;
+    const float gap = 3.0f;
+    const float cellWidth = (445.0f - (static_cast<float>(columns) - 1.0f) * gap) /
+                            static_cast<float>(columns);
+    const float top = 367.0f;
+    const float barHeight = 58.0f;
+    for (int i = 0; i < visible; ++i) {
+        const int row = i / columns;
+        const int col = i % columns;
+        const float x = 33.0f + static_cast<float>(col) * (cellWidth + gap);
+        const float y = top + static_cast<float>(row) * 91.0f;
+        paint::FillRoundedRect(g, x, y, cellWidth, barHeight, 4.0f, p.rule);
+        const double percent = std::clamp(c.snap.cores[static_cast<std::size_t>(i)], 0.0, 100.0);
+        if (percent > 0.0) {
+            // Preview uses value * 0.57 for the pixel height (100% => 57 DIP
+            // of the 58 DIP track).
+            const float clampedHeight =
+                std::min(barHeight, static_cast<float>(percent) * 0.57f);
+            const float height = std::max(1.0f, clampedHeight);
+            paint::FillRoundedRect(g, x, y + barHeight - height, cellWidth, height,
+                                   std::min(3.0f, height / 2.0f), p.cpu);
+        }
+        if (row < 2 || rowsCount <= 2) {
+            paint::DrawTextAt(g, std::to_wstring(i), f.coreIndex, p.mid, x + cellWidth / 2.0f,
+                              y + 75.0f, paint::HAlign::Center);
+        }
+    }
+}
+
+void DrawRamDetail(RenderContext& c) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const double range = static_cast<double>(c.settings.panelHistorySec);
+    const auto memoryPercent = MemoryUsagePercent(c.snap);
+    const bool valid = memoryPercent.has_value();
+    const double percent = memoryPercent.value_or(0.0);
+    DrawGraphCard(c, 60.0f, 180.0f, L"内存占用率", PercentStat(valid, percent, 1), p.ram,
+                  c.history.Series(HistorySeries::Memory, 0, range), 100.0, L"100%");
+    DrawSection(c, 273.0f, L"物理内存",
+                valid ? FormatBytes(c.snap.memory.totalBytes, 1) : L"—");
+    DrawCard(c, 16.0f, 289.0f, 480.0f, 94.0f);
+    paint::FillRoundedRect(g, 34.0f, 312.0f, 444.0f, 10.0f, 5.0f, p.rule);
+    if (valid && percent > 0.0) {
+        paint::FillRoundedRect(g, 34.0f, 312.0f, 444.0f * static_cast<float>(percent / 100.0),
+                               10.0f, 5.0f, p.ram);
+    }
+    SolidBrush usedDot(p.ram);
+    g.FillEllipse(&usedDot, 38.0f - 3.5f, 352.0f - 3.5f, 7.0f, 7.0f);
+    SolidBrush freeDot(p.muted);
+    g.FillEllipse(&freeDot, 298.0f - 3.5f, 352.0f - 3.5f, 7.0f, 7.0f);
+    const double usedGb = static_cast<double>(c.snap.memory.usedBytes) / 1073741824.0;
+    const double freeGb = static_cast<double>(c.snap.memory.availableBytes) / 1073741824.0;
+    wchar_t usedText[96]{};
+    wchar_t freeText[96]{};
+    StringCchPrintfW(usedText, _countof(usedText), L"已用  %.1f GB", usedGb);
+    StringCchPrintfW(freeText, _countof(freeText), L"可用  %.1f GB", freeGb);
+    paint::DrawTextAt(g, valid ? usedText : L"已用  —", f.selfTitle, p.white, 50.0f, 357.0f);
+    paint::DrawTextAt(g, valid ? freeText : L"可用  —", f.selfTitle, p.white, 311.0f, 357.0f);
+
+    DrawSection(c, 419.0f, L"设备信息", L"");
+    std::vector<InfoRow> rows;
+    if (c.hardware != nullptr && !c.hardware->systemModel.empty()) {
+        rows.push_back({L"设备型号", c.hardware->systemModel, p.white});
+    }
+    rows.push_back({L"总容量", valid ? FormatBytes(c.snap.memory.totalBytes, 1) : L"不可用",
+                    valid ? p.white : p.muted});
+    DrawInfoRows(c, 435.0f, rows, 51.0f);
+}
+
+void DrawGpuDetail(RenderContext& c) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const std::size_t index = static_cast<std::size_t>(std::max(0, c.detailGpu));
+    if (index >= c.snap.gpus.size()) {
+        paint::DrawTextAt(g, L"显卡不可用", f.graphTitle, p.muted, 34.0f, 100.0f);
+        return;
+    }
+    const GpuAdapterSample& gpu = c.snap.gpus[index];
+    const double range = static_cast<double>(c.settings.panelHistorySec);
+    const bool utilizationValid = c.snap.detailsSampled && gpu.utilizationValid;
+    DrawGraphCard(c, 60.0f, 168.0f, L"GPU 占用率",
+                  PercentStat(utilizationValid, gpu.utilizationPercent, 0), p.gpu,
+                  c.history.Series(HistorySeries::Gpu,
+                                   GpuHistoryKey(gpu.luidHigh, gpu.luidLow, index), range),
+                  100.0, L"100%");
+    DrawSection(c, 262.0f, gpu.name.empty() ? L"显卡" : gpu.name, L"");
+
+    std::vector<InfoRow> rows;
+    if (gpu.memoryValid) {
+        rows.push_back({L"专用显存",
+                        FormatBytes(gpu.dedicatedUsageBytes, 1) + L" / " +
+                            FormatBytes(gpu.dedicatedVideoMemoryBytes, 1),
+                        p.white});
+        rows.push_back({L"共享显存", FormatBytes(gpu.sharedUsageBytes, 1), p.white});
+    } else {
+        rows.push_back({L"专用显存", c.snap.detailsSampled ? L"不可用" : L"采样中…",
+                        p.muted});
+    }
+    const ThermalState thermal = ResolveGpuThermal(c.snap, index);
+    if (thermal.hasReading) {
+        std::wstring label = L"核心温度";
+        if (!thermal.sensor.empty()) {
+            label += L" · " + thermal.sensor;
+        }
+        rows.push_back({label, ThermalDetailText(thermal), ThermalColor(p, thermal.band)});
+    } else {
+        rows.push_back({L"核心温度", ThermalUnavailableReason(c.snap), p.muted});
+    }
+    const std::wstring driver = !gpu.shortDriverVersion.empty()
+                                    ? gpu.shortDriverVersion
+                                    : gpu.driverVersion;
+    rows.push_back({L"驱动版本", driver.empty() ? L"不可用" : driver,
+                    driver.empty() ? p.muted : p.white});
+    if (!gpu.shortDriverVersion.empty() && !gpu.driverVersion.empty()) {
+        rows.push_back({L"Windows 驱动版本", gpu.driverVersion, p.white});
+    }
+    if (gpu.vendorId == 0x10DE || !gpu.cudaVersion.empty()) {
+        rows.push_back({L"CUDA 版本", gpu.cudaVersion.empty() ? L"不可用" : gpu.cudaVersion,
+                        gpu.cudaVersion.empty() ? p.muted : p.white});
+    }
+
+    const float preferred = IsIntegratedGpu(gpu) ? 54.0f : 45.0f;
+    const float available = std::max(20.0f, 596.0f - 279.0f);
+    const float rowHeight = std::min(preferred, available / static_cast<float>(rows.size()));
+    DrawInfoRows(c, 279.0f, rows, rowHeight);
+}
+
+struct NetworkAddressRow {
+    std::wstring label;
+    std::wstring value;
+    bool muted = false;
+};
+
+struct NetworkAdapterCard {
+    std::wstring name;
+    std::wstring description;
+    std::wstring typeLabel;
+    std::wstring status;
+    bool connected = false;
+    std::vector<NetworkAddressRow> addresses;
+    float height = 0.0f;
+};
+
+std::vector<NetworkAdapterCard> BuildNetworkAdapterCards(const Snapshot& snapshot) {
+    std::vector<NetworkAdapterCard> cards;
+    cards.reserve(snapshot.networks.size());
+    for (const NetworkInterfaceSample& network : snapshot.networks) {
+        NetworkAdapterCard card;
+        card.name = network.name.empty() ? network.description : network.name;
+        if (card.name.empty()) {
+            card.name = L"网络适配器";
+        }
+        if (!network.description.empty() && network.description != card.name) {
+            card.description = network.description;
+        }
+        card.typeLabel = network.hardware ? L"物理网卡" : L"虚拟网卡";
+        card.connected = network.connected;
+        card.status = network.connected ? L"已连接" : L"已断开";
+        if (network.connected) {
+            const std::wstring ipv4 = JoinStrings(network.ipv4Addresses, L" / ");
+            const std::wstring ipv6 = JoinStrings(network.ipv6Addresses, L" / ");
+            if (!ipv4.empty()) {
+                card.addresses.push_back({L"IPv4", ipv4, false});
+            }
+            if (!ipv6.empty()) {
+                card.addresses.push_back({L"IPv6", ipv6, false});
+            }
+            if (card.addresses.empty()) {
+                card.addresses.push_back({L"IP 地址", L"无 IP 地址", true});
+            }
+        } else {
+            card.addresses.push_back({L"IP 地址", L"未连接", true});
+        }
+        card.height = kNetworkCardHeaderHeight +
+                      static_cast<float>(card.addresses.size()) * kNetworkAddressRowHeight +
+                      kNetworkCardBottomPadding;
+        cards.push_back(std::move(card));
+    }
+    return cards;
+}
+
+float NetworkCardsBottom(const std::vector<NetworkAdapterCard>& cards) {
+    if (cards.empty()) {
+        return kNetworkListTop + 64.0f + kNetworkListBottomPadding;
+    }
+    float bottom = kNetworkListTop;
+    for (const NetworkAdapterCard& card : cards) {
+        bottom += card.height + kNetworkCardGap;
+    }
+    return bottom - kNetworkCardGap + kNetworkListBottomPadding;
+}
+
+float NetworkContentBottom(const Snapshot& snapshot) {
+    return NetworkCardsBottom(BuildNetworkAdapterCards(snapshot));
+}
+
+void DrawNetworkDetail(RenderContext& c) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const std::vector<NetworkAdapterCard> cards = BuildNetworkAdapterCards(c.snap);
+    const float contentBottom = NetworkCardsBottom(cards);
+    const double range = static_cast<double>(c.settings.panelHistorySec);
+    const NetworkRateSummary rate = PrimaryNetworkRate(c.snap);
+
+    // The adapter list can be much taller than the 608 DIP detail panel. Keep
+    // the header fixed and scroll the entire content area (graphs included).
+    // GDI+ clipping handles shapes and the GDI text pass gets the matching
+    // device clip from Paint (ClearType is emitted after the GDI+ bitmap).
+    const GraphicsState viewportState = g.Save();
+    g.SetClip(RectF(0.0f, kScrollViewportTop, kLogicalWidth, kDetailHeight - kScrollViewportTop),
+              Gdiplus::CombineModeReplace);
+    g.TranslateTransform(0.0f, -c.networkScroll);
+
+    DrawGraphCard(c, 60.0f, 138.0f, L"下载",
+                  rate.valid ? FormatByteRate(rate.receiveBytesPerSecond) : L"—", p.down,
+                  c.history.Series(HistorySeries::Download, 0, range), kDownloadSparkMax,
+                  L"3 MB/s");
+    DrawGraphCard(c, 208.0f, 138.0f, L"上传",
+                  rate.valid ? FormatByteRate(rate.transmitBytesPerSecond) : L"—", p.up,
+                  c.history.Series(HistorySeries::Upload, 0, range), kUploadSparkMax,
+                  L"256 KB/s");
+    int connectedCount = 0;
+    for (const NetworkAdapterCard& card : cards) {
+        connectedCount += card.connected ? 1 : 0;
+    }
+    const std::wstring sectionTail =
+        cards.empty() ? std::wstring()
+                      : L"已连接 " + std::to_wstring(connectedCount) + L" / " +
+                            std::to_wstring(cards.size());
+    DrawSection(c, 377.0f, L"网络适配器", sectionTail);
+
+    float y = kNetworkListTop;
+    if (cards.empty()) {
+        DrawCard(c, 16.0f, y, 480.0f, 64.0f);
+        paint::DrawTextAt(g, c.snap.networkSampled ? L"未检测到网络适配器" : L"采样中…",
+                          f.info, p.muted, 34.0f, y + 38.0f);
+    } else {
+        for (std::size_t i = 0; i < cards.size(); ++i) {
+            const NetworkAdapterCard& card = cards[i];
+            DrawCard(c, 16.0f, y, 480.0f, card.height);
+
+            const float badgeTop = y + 11.0f;
+            paint::FillRoundedRect(g, 30.0f, badgeTop, 26.0f, 26.0f, 8.0f, p.soft);
+            paint::DrawTextAt(g, std::to_wstring(i + 1), f.small, p.mid, 43.0f,
+                              badgeTop + 17.5f, paint::HAlign::Center);
+
+            const Color statusColor = card.connected ? p.live : p.muted;
+            const float statusWidth = paint::MeasureText(g, card.status, f.small) + 20.0f;
+            const float statusLeft = 482.0f - statusWidth;
+            paint::FillRoundedRect(g, statusLeft, y + 10.0f, statusWidth, 22.0f, 11.0f,
+                                   WithAlpha(statusColor, 24));
+            paint::DrawTextAt(g, card.status, f.small, statusColor, 472.0f, y + 25.0f,
+                              paint::HAlign::Right);
+
+            const float nameMax = std::max(40.0f, statusLeft - 8.0f - 64.0f);
+            paint::DrawTextAt(g, paint::Ellipsize(g, card.name, f.cardTitle, nameMax),
+                              f.cardTitle, p.white, 64.0f, y + 28.0f);
+
+            const float typeWidth = paint::MeasureText(g, card.typeLabel, f.small);
+            if (!card.description.empty()) {
+                const float descriptionMax =
+                    std::max(40.0f, 482.0f - typeWidth - 12.0f - 64.0f);
+                paint::DrawTextAt(g,
+                                  paint::Ellipsize(g, card.description, f.small, descriptionMax),
+                                  f.small, p.muted, 64.0f, y + 48.0f);
+            }
+            paint::DrawTextAt(g, card.typeLabel, f.small, p.mid, 482.0f, y + 48.0f,
+                              paint::HAlign::Right);
+
+            for (std::size_t r = 0; r < card.addresses.size(); ++r) {
+                const float rowTop = y + kNetworkCardHeaderHeight +
+                                     static_cast<float>(r) * kNetworkAddressRowHeight;
+                DrawSeparator(g, 30.0f, rowTop, 482.0f, rowTop, p.rule);
+                const float baseline =
+                    rowTop + kNetworkAddressRowHeight / 2.0f + 4.8f;
+                const NetworkAddressRow& row = card.addresses[r];
+                const std::wstring value = paint::Ellipsize(g, row.value, f.info, 360.0f);
+                const float valueWidth = paint::MeasureText(g, value, f.info);
+                const float labelMax = std::max(40.0f, 452.0f - valueWidth - 16.0f);
+                paint::DrawTextAt(g, paint::Ellipsize(g, row.label, f.info, labelMax), f.info,
+                                  p.muted, 30.0f, baseline);
+                paint::DrawTextAt(g, value, f.info, row.muted ? p.muted : p.white, 482.0f,
+                                  baseline, paint::HAlign::Right);
+            }
+            y += card.height + kNetworkCardGap;
+        }
+        y -= kNetworkCardGap;
+    }
+    g.Restore(viewportState);
+
+    const float maxScroll = std::max(0.0f, contentBottom - kDetailHeight);
+    if (maxScroll > 0.0f) {
+        const float trackTop = 64.0f;
+        const float trackHeight = std::max(1.0f, kDetailHeight - 80.0f);
+        const float viewportHeight = kDetailHeight - kScrollViewportTop;
+        const float contentSpan = std::max(1.0f, contentBottom - kScrollViewportTop);
+        const float thumbHeight =
+            std::clamp(trackHeight * viewportHeight / contentSpan, 36.0f, trackHeight);
+        const float thumbTop =
+            trackTop + (trackHeight - thumbHeight) *
+                           std::clamp(c.networkScroll / maxScroll, 0.0f, 1.0f);
+        paint::FillRoundedRect(g, 501.0f, trackTop, 3.0f, trackHeight, 1.5f,
+                               WithAlpha(p.muted, 48));
+        paint::FillRoundedRect(g, 500.0f, thumbTop, 5.0f, thumbHeight, 2.5f,
+                               WithAlpha(p.mid, 190));
+    }
+}
+void DrawSelfDetail(RenderContext& c) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    DrawCard(c, 16.0f, 60.0f, 480.0f, 90.0f);
+    paint::DrawLogo(g, 34.0f, 88.0f, 30.0f);
+    paint::DrawTextAt(g, L"WindowsMonitor", f.selfBrand, p.white, 82.0f, 101.0f);
+    paint::DrawTextAt(g, L"v" + std::wstring(kVersion), f.selfVersion, p.mid, 82.0f, 124.0f);
+
+    DrawSection(c, 185.0f, L"进程资源占用", L"");
+    std::vector<InfoRow> resourceRows;
+    resourceRows.push_back({L"CPU",
+                            c.snap.self.valid ? FormatFixed(c.snap.self.cpuPercent, 2) + L"%"
+                                              : L"—",
+                            c.snap.self.valid ? p.white : p.muted});
+    resourceRows.push_back({L"私有内存", FormatBytes(c.snap.self.privateBytes, 1), p.white});
+    resourceRows.push_back({L"GDI 对象", std::to_wstring(c.snap.self.gdiObjects), p.white});
+    resourceRows.push_back({L"USER 对象", std::to_wstring(c.snap.self.userObjects), p.white});
+    DrawInfoRows(c, 202.0f, resourceRows, 49.0f);
+
+    DrawSection(c, 436.0f, L"采样", L"");
+    std::vector<InfoRow> samplingRows;
+    samplingRows.push_back({L"刷新间隔",
+                            c.settings.intervalMs == 1000 ? L"1 秒" : L"2 秒", p.white});
+    samplingRows.push_back({L"状态", c.paused ? L"已暂停" : L"正在采样",
+                            c.paused ? p.hot : p.live});
+    DrawInfoRows(c, 451.0f, samplingRows, 46.0f);
+}
+
+void DrawSegmented(RenderContext& c, float y, const std::vector<std::wstring>& labels,
+                   int selected, int command) {
+    if (labels.empty()) {
+        return;
+    }
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const float width = 446.0f;
+    const float optionWidth = width / static_cast<float>(labels.size());
+    paint::FillRoundedRect(g, 33.0f, y, width, 36.0f, 8.0f, p.bg);
+    paint::DrawRoundedOutline(g, 33.0f, y, width, 36.0f, 8.0f, p.rule);
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        const float x = 33.0f + static_cast<float>(i) * optionWidth;
+        if (static_cast<int>(i) == selected) {
+            paint::FillRoundedRect(g, x + 3.0f, y + 3.0f, optionWidth - 6.0f, 30.0f, 6.0f,
+                                   p.soft);
+            paint::DrawRoundedOutline(g, x + 3.0f, y + 3.0f, optionWidth - 6.0f, 30.0f, 6.0f,
+                                      p.outline);
+        }
+        Font& font = static_cast<int>(i) == selected ? f.optionBold : f.option;
+        const Color color = static_cast<int>(i) == selected ? p.accent : p.mid;
+        paint::DrawTextAt(g, paint::Ellipsize(g, labels[i], font, optionWidth - 14.0f), font,
+                          color, x + optionWidth / 2.0f, y + 23.0f, paint::HAlign::Center);
+        AddHit(c, x, y, x + optionWidth, y + 36.0f, command, static_cast<int>(i));
+    }
+}
+
+void DrawSettingsDetail(RenderContext& c) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    DrawCard(c, 16.0f, 60.0f, 480.0f, 443.0f);
+
+    const std::vector<std::wstring> themeLabels = {L"深色 · Dracula", L"浅色 · 蓝白"};
+    const std::vector<std::wstring> modeLabels = {L"全部指标", L"仅网速", L"仅硬件"};
+    std::vector<std::wstring> gpuLabels;
+    if (c.snap.gpus.empty()) {
+        gpuLabels.push_back(L"暂无显卡");
+    } else {
+        for (std::size_t i = 0; i < c.snap.gpus.size() && i < 4; ++i) {
+            if (c.snap.gpus.size() <= 2) {
+                gpuLabels.push_back(L"GPU " + std::to_wstring(i + 1) +
+                                    (IsIntegratedGpu(c.snap.gpus[i]) ? L" · 核显" : L" · 独显"));
+            } else {
+                gpuLabels.push_back(L"GPU " + std::to_wstring(i + 1));
+            }
+        }
+    }
+    const int gpuCount = c.snap.gpus.empty() ? 1 : static_cast<int>(gpuLabels.size());
+    const int gpuSelected = std::min(
+        ResolveTaskbarGpuIndex(c.snap.gpus, c.settings.taskbarGpu),
+        std::max(0, gpuCount - 1));
+    const std::vector<std::wstring> intervalLabels = {L"1 秒", L"2 秒"};
+    const std::vector<std::wstring> rangeLabels = {L"30 秒", L"60 秒"};
+
+    const struct SettingRow {
+        const wchar_t* title;
+        const std::vector<std::wstring>* labels;
+        int selected;
+        int command;
+    } rows[] = {
+        {L"主题", &themeLabels, c.light ? 1 : 0, kHitOptionTheme},
+        {L"任务栏显示", &modeLabels, static_cast<int>(c.settings.taskbarMode),
+         kHitOptionTaskbarMode},
+        {L"任务栏 GPU", &gpuLabels, gpuSelected, kHitOptionTaskbarGpu},
+        {L"刷新间隔", &intervalLabels, c.settings.intervalMs == 2000 ? 1 : 0,
+         kHitOptionInterval},
+        {L"曲线时间范围", &rangeLabels, c.settings.panelHistorySec == 60 ? 1 : 0,
+         kHitOptionHistory},
+    };
+    for (int i = 0; i < 5; ++i) {
+        const float rowTop = 60.0f + static_cast<float>(i) * 85.0f;
+        paint::DrawTextAt(g, rows[i].title, f.settingsTitle, p.white, 34.0f, rowTop + 29.0f);
+        DrawSegmented(c, rowTop + 42.0f, *rows[i].labels, rows[i].selected, rows[i].command);
+    }
+
+    DrawCard(c, 16.0f, 515.0f, 480.0f, 68.0f);
+    AddHit(c, 16.0f, 515.0f, 496.0f, 583.0f, kHitSelf);
+    paint::DrawIcon(g, paint::Icon::Pulse, 45.0f, 549.0f, 19.0f, p.mid);
+    paint::DrawTextAt(g, L"自身开销与版本", f.selfTitle, p.white, 68.0f, 554.0f);
+    paint::DrawTextAt(g, L"v" + std::wstring(kVersion), f.selfVersion, p.mid, 448.0f, 554.0f,
+                      paint::HAlign::Right);
+    paint::DrawIcon(g, paint::Icon::ArrowRight, 471.0f, 549.0f, 14.0f, p.mid);
+}
+float NetworkMaximumScroll(const Snapshot& snapshot) {
+    return std::max(0.0f, NetworkContentBottom(snapshot) - kDetailHeight);
+}
+
+}  // namespace wm

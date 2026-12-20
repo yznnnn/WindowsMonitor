@@ -123,7 +123,7 @@ UiSettings LoadUiSettings() {
     if (ReadDword(key, L"TaskbarMode", value) && value <= 2) {
         settings.taskbarMode = static_cast<int>(value);
     }
-    if (ReadDword(key, L"TaskbarGpu", value)) {
+    if (ReadDword(key, L"TaskbarGpu", value) && value <= 64) {
         settings.taskbarGpu = static_cast<int>(std::min<DWORD>(value, 64));
     }
     if (ReadDword(key, L"SampleIntervalMs", value) && (value == 1000 || value == 2000)) {

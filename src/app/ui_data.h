@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace wm {
 
@@ -32,5 +33,10 @@ const NetworkInterfaceSample* PrimaryNetwork(const Snapshot& snapshot);
 // True for integrated graphics, false for discrete. Used only for the
 // "独显"/"核显" badge; no capability is inferred beyond the adapter identity.
 bool IsIntegratedGpu(const GpuAdapterSample& gpu);
+
+// Resolves the GPU shown by the taskbar. A valid explicit index is respected;
+// otherwise (-1, the default) the first discrete GPU wins and an integrated
+// adapter is used only when no discrete one exists.
+int ResolveTaskbarGpuIndex(const std::vector<GpuAdapterSample>& gpus, int requestedIndex);
 
 }  // namespace wm

@@ -66,7 +66,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - GPU 组卡：每张 GPU 一行（92 DIP）：`GPU N`、核显/独显徽标、适配器名、右箭头、占用率（28 DIP）、温度、趋势线、显存用量。点击某行进入该卡详情页：专用/共享显存、核心温度与余量状态、驱动版本、Windows 驱动号、CUDA 版本；核显没有温度读数时显示“暂无读数”，不用 CPU 温度代替。
 - 网络卡：显示主网卡的名称（如 WLAN/以太网）、下载/上传速率与各自趋势线、IPv4/IPv6。速率、状态、地址和趋势历史都来自同一主网卡（`SelectPrimaryNetwork`）；断开后显示“已断开”，清除旧地址与速率。网络详情页展示下载/上传趋势和所有适配器的地址/状态。
 - 页脚左侧是 `自身开销 CPU x% · 内存 y`（点击进入自身详情），右侧是 `近 60 秒`（点击在 30/60 秒间切换）。主页趋势默认 60 秒；这个设置不影响固定显示近 30 秒的任务栏。
-- 显示设置页：主题（深色 Dracula / 浅色蓝白）、任务栏显示（全部指标 / 仅网速 / 仅硬件）、任务栏 GPU（按当前适配器列出）、刷新间隔（1 秒 / 2 秒）、曲线时间范围（30 秒 / 60 秒），底部有自身开销与版本入口。改动通过 `ui::kFlyoutActionMessage` 回传 App、立即重绘并持久化到 `HKCU\Software\WindowsMonitor`（ThemePreference / TaskbarMode / TaskbarGpu / SampleIntervalMs / PanelHistorySec）。ThemePreference=0 跟随 Windows 应用主题，1 = 蓝白（`BlueWhitePalette.hpp`），2 = Dracula（`DraculaPalette.hpp`）；任务栏主题始终跟随系统任务栏，独立于面板主题。
+- 显示设置页：主题（深色 Dracula / 浅色蓝白）、任务栏显示（全部指标 / 仅网速 / 仅硬件）、任务栏 GPU（按当前适配器列出）、刷新间隔（1 秒 / 2 秒）、曲线时间范围（30 秒 / 60 秒），底部有自身开销与版本入口。改动通过 `ui::kFlyoutActionMessage` 回传 App、立即重绘并持久化到 `HKCU\Software\WindowsMonitor`（ThemePreference / TaskbarMode / TaskbarGpu / SampleIntervalMs / PanelHistorySec）。默认 ThemePreference=2，深色 Dracula（`DraculaPalette.hpp`）；1 = 蓝白（`BlueWhitePalette.hpp`），0 是旧版“跟随 Windows 应用主题”设置，读取时继续兼容；任务栏主题始终跟随系统任务栏，独立于面板主题。
 - 详情页固定 512×608 DIP：CPU 详情有占用率趋势、处理器/封装温度信息行和最前 64 个逻辑核的逐核网格（≤32 核用 16 列，>32 核用 32 列）；内存详情有趋势、物理内存条与已用/可用、设备型号与总容量；GPU 详情有趋势、专用/共享显存、核心温度状态、驱动/CUDA；网络详情有下载/上传趋势、适配器列表；自身详情有版本、进程资源和刷新间隔/状态。
 - 点击/按键统一走按逻辑 DIP 记录的命中区，DPI 缩放后换算；悬停时可在卡片、按钮或分段选项上看到 accent 半透明高亮。绘制只使用快照、历史和设置，不查询硬件、不追加历史样本。主面板高度随 GPU 行数变化；读取 GPU 详情或暂停恢复的第一帧保留上一次的行数，避免布局闪缩。
 - 弹窗位置由锚点矩形与显示器工作区计算并 clamp，支持 Per-Monitor DPI Awareness V2；`WM_DPICHANGED` 后重新布局。关闭/失焦时通过 `ui::kFlyoutActionMessage` 通知 App 重新计算采样活跃状态。
@@ -97,7 +97,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 
 ## 任务栏监控条（D2 脉冲，每显示器）
 
-- 默认开启；托盘右键菜单“在任务栏显示监控”可以开关，状态保存在 `HKCU\Software\WindowsMonitor\TaskbarBarEnabled`。显示设置里的“任务栏显示”可选全部指标 / 仅网速 / 仅硬件（`TaskbarMode`），宽度分别为 306 / 92 / 204 DIP，高度 44；任务栏 GPU 行由 `TaskbarGpu` 选择对应适配器的独立历史。
+- 默认开启；托盘右键菜单“在任务栏显示监控”可以开关，状态保存在 `HKCU\Software\WindowsMonitor\TaskbarBarEnabled`。显示设置里的“任务栏显示”可选全部指标 / 仅网速 / 仅硬件（`TaskbarMode`），宽度分别为 306 / 92 / 204 DIP，高度 44；任务栏 GPU 行由 `TaskbarGpu` 选择对应适配器的独立历史。默认 TaskbarGpu=-1（没有保存值）时自动使用枚举到的第一块独显，没有独显时退回第一块适配器；用户在显示设置里点选后会保存明确的适配器索引。主面板显存用量数字后始终带单位，例如 `481.6 MB / 7.8 GB`。
 - 使用 `EnumWindows` 枚举所有 `Shell_TrayWnd` 和 `Shell_SecondaryTrayWnd`，每个任务栏对应一个 `TaskbarBar` 条目。自动隐藏或全屏时宿主可能暂时不可见，因此枚举时不要求可见；宿主消失或不在枚举中时销毁对应窗口，新出现的任务栏会补建。
 - 每个监控条是带 `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` 的子窗口：先创建隐藏顶层 `WS_POPUP` 分层窗口，再 `SetParent` 到任务栏并设为 `WS_CHILD`。窗口由本进程拥有，不注入代码、不安装全局钩子。横向放在 `TrayNotifyWnd` 左侧（副任务栏留 88 DIP 给时钟）；窗口宽按模式为 306 / 92 / 204 DIP，高为任务栏高减上下各 2 DIP；每次采样重读宿主与通知区矩形，DPI / 任务栏宽度变化会重新定位。
 - 透明底板：使用 GDI+ 画到 32 位预乘 alpha DIB，再以 `UpdateLayeredWindow`（`ULW_ALPHA`）合成，清屏为近乎全透明以保持整条可点击；不绘制可见底板、边框或选中短线。调色板来自设计交付的 `DraculaPalette.hpp` / `BlueWhitePalette.hpp`，按 `SystemUsesLightTheme` 选择，深浅主题分别测试。若分层更新失败，回退为色键透明旧路径。

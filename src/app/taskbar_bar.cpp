@@ -257,9 +257,8 @@ void DrawHorizontalContent(Graphics& graphics, const Snapshot& snapshot,
     const bool all = mode != 1;
     const bool netOnly = mode == 1;
     const bool hardwareOnly = mode == 2;
-    const std::size_t gpuIndex = settings.taskbarGpu >= 0
-                                     ? static_cast<std::size_t>(settings.taskbarGpu)
-                                     : 0;
+    const std::size_t gpuIndex = static_cast<std::size_t>(
+        ResolveTaskbarGpuIndex(snapshot.gpus, settings.taskbarGpu));
     const GpuAdapterSample* gpu = gpuIndex < snapshot.gpus.size() ? &snapshot.gpus[gpuIndex]
                                                                    : nullptr;
 

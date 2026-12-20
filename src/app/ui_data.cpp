@@ -131,4 +131,19 @@ bool IsIntegratedGpu(const GpuAdapterSample& gpu) {
            key.find(L"radeonvega") != std::wstring::npos;
 }
 
+int ResolveTaskbarGpuIndex(const std::vector<GpuAdapterSample>& gpus, int requestedIndex) {
+    if (gpus.empty()) {
+        return 0;
+    }
+    if (requestedIndex >= 0 && static_cast<std::size_t>(requestedIndex) < gpus.size()) {
+        return requestedIndex;
+    }
+    for (std::size_t i = 0; i < gpus.size(); ++i) {
+        if (!IsIntegratedGpu(gpus[i])) {
+            return static_cast<int>(i);
+        }
+    }
+    return 0;
+}
+
 }  // namespace wm

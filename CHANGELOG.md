@@ -2,6 +2,17 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
+## [0.3.4] - 2026-12-20
+
+### 变更
+
+- 显示设置默认主题改为深色 Dracula（`ThemePreference=2`）；旧的 0（跟随 Windows 应用主题）和 1（浅色蓝白）记录仍兼容。
+- 任务栏 GPU 默认改为自动选择独显（`TaskbarGpu=-1`，优先第一块非集成显卡，没有独显时退回第一块适配器）；用户手动选择的适配器索引继续生效。
+
+### 修复
+
+- 主面板 GPU 的显存用量数字补上单位：现在显示 `0 B / 128.0 MB`、`481.6 MB / 7.8 GB`，不再出现只有数字的 `0 / 128.0 MB` 或 `481.6 / 7.8 GB`。
+
 ## [0.3.3] - 2026-12-20
 
 ### 修复

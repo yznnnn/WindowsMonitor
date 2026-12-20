@@ -453,22 +453,17 @@ void DrawVramValue(RenderContext& c, const GpuAdapterSample& gpu, float x, float
     std::wstring usedNumber;
     std::wstring usedUnit;
     SplitNumberUnit(usedText, usedNumber, usedUnit);
-    std::wstring tail;
-    if (gpu.dedicatedVideoMemoryBytes > 0) {
-        const std::wstring totalText = FormatBytes(gpu.dedicatedVideoMemoryBytes, 1);
-        std::wstring totalNumber;
-        std::wstring totalUnit;
-        SplitNumberUnit(totalText, totalNumber, totalUnit);
-        if (usedUnit == totalUnit) {
-            tail = L" / " + totalNumber + L" " + totalUnit;
-        } else {
-            tail = L" / " + totalText;
-        }
-    }
     paint::DrawTextAt(c.g, usedNumber, f.fieldValue, p.white, x, baseline);
-    if (!tail.empty()) {
-        const float numberWidth = paint::MeasureText(c.g, usedNumber, f.fieldValue);
-        paint::DrawTextAt(c.g, tail, f.fieldSuffix, p.mid, x + numberWidth, baseline);
+    float cursor = x + paint::MeasureText(c.g, usedNumber, f.fieldValue);
+    if (!usedUnit.empty()) {
+        const std::wstring unitSuffix = L" " + usedUnit;
+        paint::DrawTextAt(c.g, unitSuffix, f.fieldSuffix, p.mid, cursor, baseline);
+        cursor += paint::MeasureText(c.g, unitSuffix, f.fieldSuffix);
+    }
+    if (gpu.dedicatedVideoMemoryBytes > 0) {
+        const std::wstring totalSuffix =
+            L" / " + FormatBytes(gpu.dedicatedVideoMemoryBytes, 1);
+        paint::DrawTextAt(c.g, totalSuffix, f.fieldSuffix, p.mid, cursor, baseline);
     }
 }
 
@@ -1062,8 +1057,9 @@ void DrawSettingsDetail(RenderContext& c) {
         }
     }
     const int gpuCount = c.snap.gpus.empty() ? 1 : static_cast<int>(gpuLabels.size());
-    const int gpuSelected =
-        std::clamp(c.settings.taskbarGpu, 0, std::max(0, gpuCount - 1));
+    const int gpuSelected = std::min(
+        ResolveTaskbarGpuIndex(c.snap.gpus, c.settings.taskbarGpu),
+        std::max(0, gpuCount - 1));
     const std::vector<std::wstring> intervalLabels = {L"1 秒", L"2 秒"};
     const std::vector<std::wstring> rangeLabels = {L"30 秒", L"60 秒"};
 

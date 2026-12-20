@@ -188,7 +188,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(wm_tests tests/test_core.cpp)
+  add_executable(wm_tests tests/test_core.cpp src/app/ui_data.cpp)
   target_link_libraries(wm_tests PRIVATE wm_core)
   if(MSVC)
     target_compile_options(wm_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)

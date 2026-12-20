@@ -4,6 +4,8 @@
 #include "core/temperature_payload.h"
 #include "core/history.h"
 #include "core/thermal.h"
+#include "app/settings.h"
+#include "app/ui_data.h"
 
 #include <windows.h>
 
@@ -16,6 +18,8 @@
 #include <limits>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -605,6 +609,41 @@ void TestEmbeddedTemperaturePayload() {
 }
 #endif
 
+void TestTaskbarGpuDefaultAndSettingsDefaults() {
+    std::vector<wm::GpuAdapterSample> gpus(2);
+    gpus[0].name = L"Intel(R) UHD Graphics";
+    gpus[0].vendorId = 0x8086;
+    gpus[1].name = L"NVIDIA GeForce RTX 4060 Laptop GPU";
+    gpus[1].vendorId = 0x10DE;
+
+    Expect(wm::ResolveTaskbarGpuIndex(gpus, -1) == 1,
+           "automatic taskbar GPU selection should prefer the discrete adapter");
+    Expect(wm::ResolveTaskbarGpuIndex(gpus, 0) == 0,
+           "an explicit integrated GPU selection should be respected");
+    Expect(wm::ResolveTaskbarGpuIndex(gpus, 1) == 1,
+           "an explicit discrete GPU selection should be respected");
+    Expect(wm::ResolveTaskbarGpuIndex(gpus, 99) == 1,
+           "an out-of-range saved GPU index should fall back to the discrete adapter");
+
+    std::swap(gpus[0], gpus[1]);
+    Expect(wm::ResolveTaskbarGpuIndex(gpus, -1) == 0,
+           "automatic selection should not depend on the adapter enumeration order");
+
+    std::vector<wm::GpuAdapterSample> integratedOnly(1);
+    integratedOnly[0].name = L"Intel(R) UHD Graphics";
+    integratedOnly[0].vendorId = 0x8086;
+    Expect(wm::ResolveTaskbarGpuIndex(integratedOnly, -1) == 0,
+           "automatic selection should fall back to the first integrated adapter");
+    Expect(wm::ResolveTaskbarGpuIndex({}, -1) == 0,
+           "an empty GPU list should resolve to zero");
+
+    const wm::UiSettings defaults;
+    Expect(defaults.themePreference == 2,
+           "the default panel theme should be the dark Dracula theme");
+    Expect(defaults.taskbarGpu == -1,
+           "the default taskbar GPU should be automatic (first discrete adapter)");
+}
+
 }  // namespace
 
 int main() {
@@ -621,6 +660,7 @@ int main() {
     TestHistoryTimeWindows();
     TestHistoryGpuSeparation();
     TestTaskbarWaveform();
+    TestTaskbarGpuDefaultAndSettingsDefaults();
 #ifdef WM_HAVE_EMBEDDED_SENSORHOST
     TestEmbeddedTemperaturePayload();
 #endif

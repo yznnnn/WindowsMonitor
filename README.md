@@ -2,7 +2,7 @@
 
 一个面向 Windows 10/11 的低占用托盘性能监控工具。原生 C++20 / Win32，默认 1 Hz（可设 2 Hz）采集 CPU、物理内存、GPU 和每网卡实时网速；D2 脉冲主面板、逐项详情与显示设置、Dracula / 蓝白双主题、透明任务栏监控条、D2 托盘图标、迷你条、暂停、开机启动和自身资源监控均可用，另提供可选的温度辅助进程。
 
-当前版本 `0.3.3` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.3.3-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
+当前版本 `0.3.4` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.3.4-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
 
 ## 当前功能
 
@@ -15,7 +15,7 @@
 - D2 托盘图标：内嵌主图标与深浅任务栏托盘图标，跟随系统任务栏主题
 - 左键托盘图标：打开详情弹窗
 - 右键菜单：打开详情、暂停/继续刷新、开机启动、退出
-- D2 脉冲主面板：512×608 DIP，CPU / 内存卡并排、GPU 行组、网络卡、自身开销页脚；点击卡片进入 CPU 逐核网格、内存设备信息、GPU 显存/温度/驱动/CUDA、网络适配器列表与自身开销详情。显示设置页可切换深色 Dracula / 浅色蓝白、任务栏显示（全部指标 / 仅网速 / 仅硬件）、任务栏 GPU、1 / 2 秒刷新间隔与 30 / 60 秒曲线时间范围；设计交付的调色板与 D2 图标已随源码收录
+- D2 脉冲主面板：512×608 DIP，CPU / 内存卡并排、GPU 行组、网络卡、自身开销页脚；点击卡片进入 CPU 逐核网格、内存设备信息、GPU 显存/温度/驱动/CUDA、网络适配器列表与自身开销详情。显示设置页可切换深色 Dracula（默认）/ 浅色蓝白、任务栏显示（全部指标 / 仅网速 / 仅硬件）、任务栏 GPU（默认第一块独显）、1 / 2 秒刷新间隔与 30 / 60 秒曲线时间范围；设计交付的调色板与 D2 图标已随源码收录
 - 迷你条：始终置顶、不抢焦点，显示 CPU、内存和 GPU 占用；可拖动、吸附屏幕边缘并记住位置
 - 任务栏监控条（D2 脉冲）：默认开启，306×44 DIP 透明组件显示 CPU / 选中 GPU 的占用率、温度和 15 点趋势，254° 内存圆弧表盘及主网卡下载/上传速率；可切为仅网速 92×44 或仅硬件 204×44，跟随任务栏的显示、位置、DPI 和明暗主题，左键展开/收起主面板、右键进入显示设置，不抢焦点
 - 共享时间戳历史：任务栏固定近 30 秒（每 2 秒取峰值 + 最新值），面板可选 30 / 60 秒；1 秒 / 2 秒采样按真实时间计算窗口，GPU 按适配器区分历史，暂停/断流/恢复时曲线断开；温度按设备参考上限的余量分四档颜色，读不到上限时保持中性，缺读数显示 `—`
@@ -65,7 +65,7 @@ ctest --test-dir build --output-on-failure
 
 构建输出不再包含散放的 `WindowsMonitor.SensorHost.exe` 和依赖 DLL：辅助进程加 12 个 DLL 作为 RCDATA 资源内嵌在 `WindowsMonitor.exe`（以及 `wm_temp_probe.exe`）中；编译后的辅助进程和 DLL 中间文件在 `build\sensorhost`。构建中间文件仍在 `build\CMakeFiles`。MSVC 多配置生成器同样把可执行文件放到 `build\bin`。
 
-主程序带 Windows 版本资源和 `requireAdministrator` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.3.3.0` 和 `ProductVersion` `0.3.3`。`WindowsMonitor.exe --version` 会先请求 UAC，确认后在已连接的终端输出 `WindowsMonitor 0.3.3`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
+主程序带 Windows 版本资源和 `requireAdministrator` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.3.4.0` 和 `ProductVersion` `0.3.4`。`WindowsMonitor.exe --version` 会先请求 UAC，确认后在已连接的终端输出 `WindowsMonitor 0.3.4`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
 
 ## 发布
 
@@ -73,15 +73,15 @@ ctest --test-dir build --output-on-failure
 
 ```powershell
 $env:Path = "D:\Tools\WindowsMonitor-toolchain\w64devkit\bin;$env:Path"
-git tag -a v0.3.3 -m "WindowsMonitor 0.3.3"
+git tag -a v0.3.4 -m "WindowsMonitor 0.3.4"
 pwsh -File .\tools\release.ps1
 ```
 
 脚本使用独立的 `build-release` 目录，强制内嵌温度载荷，构建并运行测试，检查 exe 的版本资源、`requireAdministrator` manifest 和 DLL 导入表（所有导入必须来自 `%SystemRoot%\System32`），再把单个 exe 放进空目录，以 `RunAsInvoker` 兼容层执行 `--version`、`--prepare-temperature` 冒烟测试（避开 UAC 阻断），最后写入：
 
-- `dist\WindowsMonitor-0.3.3-win-x64.exe`：唯一需要分发的可执行文件；
+- `dist\WindowsMonitor-0.3.4-win-x64.exe`：唯一需要分发的可执行文件；
 - `dist\SHA256SUMS`：该 exe 的 SHA-256；
-- `dist\WindowsMonitor-0.3.3-win-x64.release.json`：版本、commit、工具链、导入表等来源信息。
+- `dist\WindowsMonitor-0.3.4-win-x64.release.json`：版本、commit、工具链、导入表等来源信息。
 
 开发期间可加 `-AllowDirty` 跳过干净工作树和 tag 校验，仅作本地验证；脚本会打印警告并在元数据中标记 `dirty`。当前未配置代码签名，Windows 可能对新的未签名下载显示 SmartScreen 提示。完整流程、约束和待办见 [docs/release.md](docs/release.md)。
 

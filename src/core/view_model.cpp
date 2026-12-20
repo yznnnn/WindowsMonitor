@@ -1,6 +1,6 @@
 #include "core/view_model.h"
 
-#include "core/hardware_info.h"
+#include "core/hardware_types.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,7 +36,7 @@ const TemperatureReading* SelectGpuReading(const Snapshot& snapshot,
                                            const std::wstring* adapterName) {
     const TemperatureReading* selected = nullptr;
     for (const TemperatureReading& reading : snapshot.temperatures) {
-        if (_wcsicmp(reading.category.c_str(), L"gpu") != 0) {
+        if (NormalizedKey(reading.category) != L"gpu") {
             continue;
         }
         if (adapterName != nullptr && !HardwareNamesMatch(reading.hardware, *adapterName)) {
@@ -71,7 +71,7 @@ ThermalState ResolveCpuThermal(const Snapshot& snapshot, const HardwareInfo* har
     ThermalState state;
     const TemperatureReading* selected = nullptr;
     for (const TemperatureReading& reading : snapshot.temperatures) {
-        if (_wcsicmp(reading.category.c_str(), L"cpu") != 0) {
+        if (NormalizedKey(reading.category) != L"cpu") {
             continue;
         }
         if (selected == nullptr) {

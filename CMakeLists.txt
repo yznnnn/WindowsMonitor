@@ -23,7 +23,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Keep the runnable deliverables in one obvious place:
 #   <build>/bin/WindowsMonitor.exe (+ SensorHost and its DLLs, probes)
-#   <build>/lib/libwm_core.a
+#   <build>/lib/libwm_model.a, libwm_collectors.a, ...
 # Build trees themselves live under ignored directories; see README.md.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
@@ -41,7 +41,7 @@ include(cmake/VersionResources.cmake)
 
 # Compile definitions and include roots shared by all first-party targets.
 # Linking this interface target also documents the dependency direction;
-# wm_core never links wm_platform/wm_ui.
+# wm_model never links wm_platform/wm_ui or any OS collector libraries.
 add_library(wm_project_options INTERFACE)
 target_include_directories(wm_project_options INTERFACE
   "${PROJECT_SOURCE_DIR}/src"

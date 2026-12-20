@@ -1,16 +1,23 @@
 #include "core/metrics.h"
 #include "core/latest_value.h"
+#include "core/hardware_types.h"
+#ifndef WM_TEST_MODEL_ONLY
 #include "core/details.h"
 #include "core/hardware_info.h"
 #include "core/temperature_payload.h"
+#include <windows.h>
+#endif
 #include "core/history.h"
 #include "core/sampling_policy.h"
+#include "core/settings_update.h"
 #include "core/thermal.h"
+#include "core/tray_tooltip.h"
 #include "core/app_settings.h"
 #include "core/view_model.h"
 #include "core/format.h"
-
-#include <windows.h>
+#ifndef WM_TEST_MODEL_ONLY
+#include "ui/ui_actions.h"
+#endif
 
 #include <atomic>
 #include <cmath>
@@ -39,6 +46,7 @@ bool NearlyEqual(double a, double b, double epsilon = 0.0001) {
     return std::fabs(a - b) <= epsilon;
 }
 
+#ifndef WM_TEST_MODEL_ONLY
 std::string Utf8(const std::wstring& text) {
     if (text.empty()) {
         return {};
@@ -51,6 +59,7 @@ std::string Utf8(const std::wstring& text) {
                         length, nullptr, nullptr);
     return result;
 }
+#endif
 
 void TestCpuUsage() {
     const wm::CpuTimes previous{100, 200, 100};
@@ -325,6 +334,92 @@ void TestSamplingPlan() {
            "a suppressed mini bar must not keep GPU details active in network-only mode");
 }
 
+void TestSettingsValidation() {
+    wm::UiSettings settings;
+    Expect(wm::TryApplyUiSetting(settings, wm::UiSettingField::SamplingInterval, 2000) &&
+               settings.intervalMs == 2000,
+           "a valid sampling interval should update through the shared entry point");
+    Expect(!wm::TryApplyUiSetting(settings, wm::UiSettingField::SamplingInterval, 1500) &&
+               settings.intervalMs == 2000,
+           "an invalid sampling interval should leave the previous value untouched");
+
+    Expect(wm::TryApplyUiSetting(settings, wm::UiSettingField::ThemePreference, 0) &&
+               settings.themePreference == wm::ThemePreference::FollowSystem,
+           "the legacy follow-system theme value should remain loadable");
+    Expect(!wm::TryApplyUiSetting(settings, wm::UiSettingField::ThemePreference, 3) &&
+               settings.themePreference == wm::ThemePreference::FollowSystem,
+           "an invalid theme should be rejected without mutation");
+
+    Expect(wm::TryApplyUiSetting(settings, wm::UiSettingField::TaskbarGpu, 64) &&
+               settings.taskbarGpu == 64,
+           "the taskbar GPU upper bound should be accepted");
+    Expect(wm::TryApplyUiSetting(settings, wm::UiSettingField::TaskbarGpu, -1) &&
+               settings.taskbarGpu == -1,
+           "automatic taskbar GPU selection should be a valid setting");
+    Expect(!wm::TryApplyUiSetting(settings, wm::UiSettingField::TaskbarGpu, 65) &&
+               settings.taskbarGpu == -1,
+           "an out-of-range taskbar GPU should not modify the setting");
+
+    Expect(wm::TryApplyUiSetting(settings, wm::UiSettingField::HistoryWindow, 60) &&
+               settings.panelHistorySec == 60,
+           "a supported history window should update the setting");
+    Expect(!wm::TryApplyUiSetting(settings, wm::UiSettingField::HistoryWindow, 45) &&
+               settings.panelHistorySec == 60,
+           "an unsupported history window should be rejected");
+    Expect(!wm::TryApplyUiSetting(settings, wm::UiSettingField::TaskbarMode, 3),
+           "an invalid taskbar mode should be rejected");
+}
+
+void TestTrayTooltip() {
+    const wm::UiSettings settings;
+    wm::Snapshot snapshot;
+    Expect(wm::BuildTrayTooltip(snapshot, true, true, settings, nullptr) ==
+               L"WindowsMonitor 已暂停 · 右键托盘图标恢复",
+           "the paused tooltip should explain how to resume");
+    Expect(wm::BuildTrayTooltip(snapshot, false, false, settings, nullptr) ==
+               L"WindowsMonitor 正在采样…",
+           "a missing first snapshot should show the sampling placeholder");
+
+    snapshot.cpu.valid = true;
+    snapshot.cpu.percent = 12.34;
+    snapshot.memory.valid = true;
+    snapshot.memory.totalBytes = 8ULL << 30;
+    snapshot.memory.usedBytes = 4ULL << 30;
+    snapshot.memory.availableBytes = 4ULL << 30;
+    snapshot.self.valid = true;
+    snapshot.self.cpuPercent = 0.5;
+    snapshot.self.privateBytes = 1536;
+    snapshot.temperatureEnabled = true;
+    snapshot.temperatures.push_back({L"cpu", L"CPU", L"CPU Package", 70.0});
+    snapshot.gpus.resize(1);
+    snapshot.gpus[0].name = L"GPU";
+    snapshot.gpus[0].temperatureLimitC = 85;
+    snapshot.temperatures.push_back({L"gpu", L"GPU", L"GPU Core", 60.0});
+
+    wm::HardwareInfo hardware;
+    hardware.cpu.fullName = L"13th Gen Intel(R) Core(TM) i9-13900HX";
+    const std::wstring tip = wm::BuildTrayTooltip(snapshot, false, true, settings, &hardware);
+    Expect(tip.find(L"CPU 12.3%  ·  内存 4.0 / 8.0 GB") != std::wstring::npos,
+           "the tooltip should format CPU and physical-memory usage");
+    Expect(tip.find(L"\n自身 0.50%  ·  1.5 KB") != std::wstring::npos,
+           "the tooltip should include the process overhead line");
+    Expect(tip.find(L"\nCPU 70°C  ·  GPU 60°C") != std::wstring::npos,
+           "the tooltip should use the resolved CPU and GPU temperature readings");
+}
+
+#ifndef WM_TEST_MODEL_ONLY
+void TestSettingFieldMapping() {
+    Expect(wm::ui::SettingFieldForAction(wm::ui::Action::SetTheme) ==
+               wm::UiSettingField::ThemePreference,
+           "the theme UI action should map to the theme field");
+    Expect(wm::ui::SettingFieldForAction(wm::ui::Action::SetIntervalMs) ==
+               wm::UiSettingField::SamplingInterval,
+           "the interval UI action should map to the sampling field");
+    Expect(!wm::ui::SettingFieldForAction(wm::ui::Action::TogglePause).has_value(),
+           "pause is orchestration, not a persisted setting field");
+}
+#endif
+
 void TestPrimaryNetworkSelection() {
     std::vector<wm::NetworkInterfaceSample> networks(3);
     networks[0].connected = true;
@@ -381,6 +476,7 @@ void TestLatestValue() {
     Expect(lastSeen == kLast, "latest-value reader should eventually observe the final value");
 }
 
+#ifndef WM_TEST_MODEL_ONLY
 void TestGpuLuidParsing() {
     std::uint32_t high = 123;
     std::uint32_t low = 456;
@@ -426,6 +522,7 @@ void TestGpuVersionFormatting() {
     Expect(wm::FormatCudaDriverVersion(-1).empty(),
            "a negative CUDA version should be rejected");
 }
+#endif
 
 void TestThermalClassification() {
     const double gaps[] = {31.0, 30.0, 16.0, 15.0, 6.0, 5.0, 0.0, -1.0};
@@ -608,6 +705,13 @@ void TestHistoryTimeWindows() {
     const auto upload = history.Series(wm::HistorySeries::Upload, 0, 30.0);
     Expect(!upload.empty() && upload.back().value && NearlyEqual(*upload.back().value, 700.0),
            "upload history should use the matching primary sample");
+
+    wm::SampleHistory qpcHistory;
+    wm::Snapshot timestamped = MakeHistorySnapshot(1);
+    timestamped.qpc = 2'000'000'000ULL;
+    qpcHistory.Append(timestamped, 1'000'000'000.0);
+    Expect(NearlyEqual(qpcHistory.LatestTimeSeconds(), 2.0),
+           "QPC snapshots should be converted with the caller-supplied frequency");
 }
 
 void TestHistoryGpuSeparation() {
@@ -830,10 +934,17 @@ int main() {
     TestAggregateNetworkRatesPrefersHardware();
     TestNetworkDisplayPolicies();
     TestSamplingPlan();
+    TestSettingsValidation();
+    TestTrayTooltip();
+#ifndef WM_TEST_MODEL_ONLY
+    TestSettingFieldMapping();
+#endif
     TestPrimaryNetworkSelection();
     TestLatestValue();
+#ifndef WM_TEST_MODEL_ONLY
     TestGpuLuidParsing();
     TestGpuVersionFormatting();
+#endif
     TestThermalClassification();
     TestResolvedThermalRules();
     TestHistoryTimeWindows();

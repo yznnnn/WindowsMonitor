@@ -73,4 +73,12 @@ bool IsFullscreenOrPresentationActive() {
            state == QUNS_PRESENTATION_MODE;
 }
 
+std::uint64_t PerformanceCounterFrequency() {
+    LARGE_INTEGER frequency{};
+    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(frequency.QuadPart);
+}
+
 }  // namespace wm

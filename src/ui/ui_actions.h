@@ -1,6 +1,10 @@
 #pragma once
 
+#include "core/settings_update.h"
+
 #include <windows.h>
+
+#include <optional>
 
 namespace wm::ui {
 
@@ -21,5 +25,26 @@ enum class Action : int {
     SetHistorySec = 6,  // value: 30 or 60
     FlyoutHidden = 7,
 };
+
+// Maps UI-only actions to the model field they update. Non-setting actions
+// (pause, flyout visibility) return nullopt and stay orchestration concerns.
+inline std::optional<UiSettingField> SettingFieldForAction(Action action) noexcept {
+    switch (action) {
+        case Action::SetTheme:
+            return UiSettingField::ThemePreference;
+        case Action::SetTaskbarMode:
+            return UiSettingField::TaskbarMode;
+        case Action::SetTaskbarGpu:
+            return UiSettingField::TaskbarGpu;
+        case Action::SetIntervalMs:
+            return UiSettingField::SamplingInterval;
+        case Action::SetHistorySec:
+            return UiSettingField::HistoryWindow;
+        case Action::TogglePause:
+        case Action::FlyoutHidden:
+            return std::nullopt;
+    }
+    return std::nullopt;
+}
 
 }  // namespace wm::ui

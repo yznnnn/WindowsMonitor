@@ -4,7 +4,6 @@
 #include "ui/flyout.h"
 #include "ui/mini_bar.h"
 #include "platform/settings.h"
-#include "core/format.h"
 #include "ui/taskbar_bar.h"
 #include "ui/tray_icon.h"
 #include "ui/ui_actions.h"
@@ -13,18 +12,18 @@
 #include "core/hardware_info.h"
 #include "core/sampling_policy.h"
 #include "core/sampler.h"
+#include "core/settings_update.h"
 #include "core/temperature_client.h"
-#include "core/view_model.h"
+#include "core/tray_tooltip.h"
 #include "wm_version.h"
 
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shellapi.h>
-#include <strsafe.h>
 #include <wtsapi32.h>
 
 #include <algorithm>
-#include <cmath>
+#include <optional>
 #include <string>
 
 namespace wm {
@@ -392,7 +391,7 @@ void App::OnSnapshot() {
     }
     latest_ = sampler_->Latest();
     RefreshTemperatureState();
-    history_.Append(latest_);
+    history_.Append(latest_, static_cast<double>(PerformanceCounterFrequency()));
     hasSnapshot_ = true;
     RefreshThemeFromSystem(false);
     UpdateTray(false);
@@ -401,64 +400,7 @@ void App::OnSnapshot() {
 }
 
 std::wstring App::MakeTooltip() const {
-    if (paused_) {
-        return L"WindowsMonitor 已暂停 · 右键托盘图标恢复";
-    }
-    if (!hasSnapshot_) {
-        return L"WindowsMonitor 正在采样…";
-    }
-
-    wchar_t buffer[160]{};
-    if (latest_.cpu.valid && latest_.memory.valid) {
-        const double usedGiB = static_cast<double>(latest_.memory.usedBytes) / 1073741824.0;
-        const double totalGiB = static_cast<double>(latest_.memory.totalBytes) / 1073741824.0;
-        StringCchPrintfW(buffer, _countof(buffer), L"CPU %.1f%%  ·  内存 %.1f / %.1f GB",
-                         latest_.cpu.percent, usedGiB, totalGiB);
-    } else if (latest_.memory.valid) {
-        const double usedGiB = static_cast<double>(latest_.memory.usedBytes) / 1073741824.0;
-        const double totalGiB = static_cast<double>(latest_.memory.totalBytes) / 1073741824.0;
-        StringCchPrintfW(buffer, _countof(buffer), L"CPU 采样中…  ·  内存 %.1f / %.1f GB",
-                         usedGiB, totalGiB);
-    } else {
-        return L"WindowsMonitor 正在采样…";
-    }
-
-    std::wstring tip = buffer;
-    if (latest_.self.valid) {
-        wchar_t selfBuffer[96]{};
-        const std::wstring memory = FormatBytes(latest_.self.privateBytes);
-        StringCchPrintfW(selfBuffer, _countof(selfBuffer), L"\n自身 %.2f%%  ·  %ls",
-                         latest_.self.cpuPercent, memory.c_str());
-        tip += selfBuffer;
-    }
-    if (latest_.temperatureEnabled) {
-        const ThermalState cpu = ResolveCpuThermal(latest_, CurrentHardwareInfo());
-        ThermalState gpu;
-        if (latest_.gpus.empty()) {
-            // GPU details are disabled in some taskbar modes, but temperature
-            // monitoring can still be on. The tooltip must not lose that value.
-            gpu = ResolveAnyGpuThermal(latest_);
-        } else {
-            const int gpuIndex = ResolveTaskbarGpuIndex(latest_.gpus, uiSettings_.taskbarGpu);
-            gpu = ResolveGpuThermal(latest_, static_cast<std::size_t>(gpuIndex));
-        }
-        if (cpu.hasReading || gpu.hasReading) {
-            wchar_t temperatureBuffer[96]{};
-            if (cpu.hasReading && gpu.hasReading) {
-                StringCchPrintfW(temperatureBuffer, _countof(temperatureBuffer),
-                                 L"CPU %.0f°C  ·  GPU %.0f°C", cpu.celsius, gpu.celsius);
-            } else if (cpu.hasReading) {
-                StringCchPrintfW(temperatureBuffer, _countof(temperatureBuffer), L"CPU %.0f°C",
-                                 cpu.celsius);
-            } else {
-                StringCchPrintfW(temperatureBuffer, _countof(temperatureBuffer), L"GPU %.0f°C",
-                                 gpu.celsius);
-            }
-            tip += L"\n";
-            tip += temperatureBuffer;
-        }
-    }
-    return tip;
+    return BuildTrayTooltip(latest_, paused_, hasSnapshot_, uiSettings_, CurrentHardwareInfo());
 }
 
 void App::UpdateTray(bool forceIcon) {
@@ -782,59 +724,40 @@ void App::RefreshThemeFromSystem(bool force) {
 }
 
 void App::HandleUiAction(int action, int value) {
-    switch (static_cast<ui::Action>(action)) {
-        case ui::Action::TogglePause:
-            SetPaused(!paused_);
-            break;
+    const ui::Action requested = static_cast<ui::Action>(action);
+    if (requested == ui::Action::TogglePause) {
+        SetPaused(!paused_);
+        return;
+    }
+    if (requested == ui::Action::FlyoutHidden) {
+        UpdateBarsAndDetails();
+        return;
+    }
 
-        case ui::Action::SetTheme:
-            if (value == 1 || value == 2) {
-                uiSettings_.themePreference = static_cast<ThemePreference>(value);
-                SaveUiSettings(uiSettings_);
-                RefreshThemeFromSystem(true);
-            }
-            break;
+    const std::optional<UiSettingField> field = ui::SettingFieldForAction(requested);
+    if (!field || !TryApplyUiSetting(uiSettings_, *field, value)) {
+        return;
+    }
+    SaveUiSettings(uiSettings_);
 
-        case ui::Action::SetTaskbarMode:
-            if (value >= 0 && value <= 2) {
-                uiSettings_.taskbarMode = static_cast<TaskbarMode>(value);
-                SaveUiSettings(uiSettings_);
-                RefreshFlyout();
-                UpdateBarsAndDetails();
-            }
+    switch (*field) {
+        case UiSettingField::ThemePreference:
+            RefreshThemeFromSystem(true);
             break;
-
-        case ui::Action::SetTaskbarGpu:
-            if (value >= 0 && value <= 64) {
-                uiSettings_.taskbarGpu = value;
-                SaveUiSettings(uiSettings_);
-                RefreshFlyout();
-                UpdateBarsAndDetails();
-            }
-            break;
-
-        case ui::Action::SetIntervalMs:
-            if (value == 1000 || value == 2000) {
-                uiSettings_.intervalMs = value;
-                SaveUiSettings(uiSettings_);
-                if (sampler_) {
-                    sampler_->SetIntervalMs(value);
-                }
-                RefreshFlyout();
-                UpdateBarsAndDetails();
-            }
-            break;
-
-        case ui::Action::SetHistorySec:
-            if (value == 30 || value == 60) {
-                uiSettings_.panelHistorySec = value;
-                SaveUiSettings(uiSettings_);
-                RefreshFlyout();
-            }
-            break;
-
-        case ui::Action::FlyoutHidden:
+        case UiSettingField::TaskbarMode:
+        case UiSettingField::TaskbarGpu:
+            RefreshFlyout();
             UpdateBarsAndDetails();
+            break;
+        case UiSettingField::SamplingInterval:
+            if (sampler_) {
+                sampler_->SetIntervalMs(uiSettings_.intervalMs);
+            }
+            RefreshFlyout();
+            UpdateBarsAndDetails();
+            break;
+        case UiSettingField::HistoryWindow:
+            RefreshFlyout();
             break;
     }
 }

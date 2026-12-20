@@ -1,6 +1,12 @@
-add_executable(wm_tests test_core.cpp)
-target_link_libraries(wm_tests PRIVATE wm_core)
+add_executable(wm_model_tests test_core.cpp)
+target_link_libraries(wm_model_tests PRIVATE wm_model)
+target_compile_definitions(wm_model_tests PRIVATE WM_TEST_MODEL_ONLY=1)
 
+wm_apply_compile_options(wm_model_tests)
+add_test(NAME wm_model_tests COMMAND wm_model_tests)
+
+add_executable(wm_tests test_core.cpp)
+target_link_libraries(wm_tests PRIVATE wm_collectors wm_model)
 wm_apply_compile_options(wm_tests)
 add_test(NAME wm_tests COMMAND wm_tests)
 

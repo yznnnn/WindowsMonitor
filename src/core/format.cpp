@@ -1,10 +1,10 @@
 #include "core/format.h"
 
-#include <windows.h>
-#include <strsafe.h>
-
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
+#include <iterator>
+#include <string>
 
 namespace wm {
 
@@ -14,18 +14,15 @@ std::wstring FormatBytes(std::uint64_t bytes, int decimals) {
     constexpr double kGiB = kMiB * 1024.0;
 
     wchar_t buffer[64]{};
+    const std::size_t size = std::size(buffer);
     if (bytes >= static_cast<std::uint64_t>(kGiB)) {
-        StringCchPrintfW(buffer, _countof(buffer), L"%.*f GB", decimals,
-                         static_cast<double>(bytes) / kGiB);
+        std::swprintf(buffer, size, L"%.*f GB", decimals, static_cast<double>(bytes) / kGiB);
     } else if (bytes >= static_cast<std::uint64_t>(kMiB)) {
-        StringCchPrintfW(buffer, _countof(buffer), L"%.*f MB", decimals,
-                         static_cast<double>(bytes) / kMiB);
+        std::swprintf(buffer, size, L"%.*f MB", decimals, static_cast<double>(bytes) / kMiB);
     } else if (bytes >= static_cast<std::uint64_t>(kKiB)) {
-        StringCchPrintfW(buffer, _countof(buffer), L"%.*f KB", decimals,
-                         static_cast<double>(bytes) / kKiB);
+        std::swprintf(buffer, size, L"%.*f KB", decimals, static_cast<double>(bytes) / kKiB);
     } else {
-        StringCchPrintfW(buffer, _countof(buffer), L"%llu B",
-                         static_cast<unsigned long long>(bytes));
+        return std::to_wstring(bytes) + L" B";
     }
     return buffer;
 }
@@ -40,21 +37,22 @@ std::wstring FormatByteRate(double bytesPerSecond) {
     constexpr double kGiB = kMiB * 1024.0;
 
     wchar_t buffer[64]{};
+    const std::size_t size = std::size(buffer);
     if (bytesPerSecond >= kGiB) {
-        StringCchPrintfW(buffer, _countof(buffer), L"%.1f GB/s", bytesPerSecond / kGiB);
+        std::swprintf(buffer, size, L"%.1f GB/s", bytesPerSecond / kGiB);
     } else if (bytesPerSecond >= kMiB) {
-        StringCchPrintfW(buffer, _countof(buffer), L"%.1f MB/s", bytesPerSecond / kMiB);
+        std::swprintf(buffer, size, L"%.1f MB/s", bytesPerSecond / kMiB);
     } else if (bytesPerSecond >= kKiB) {
-        StringCchPrintfW(buffer, _countof(buffer), L"%.1f KB/s", bytesPerSecond / kKiB);
+        std::swprintf(buffer, size, L"%.1f KB/s", bytesPerSecond / kKiB);
     } else {
-        StringCchPrintfW(buffer, _countof(buffer), L"%.0f B/s", bytesPerSecond);
+        std::swprintf(buffer, size, L"%.0f B/s", bytesPerSecond);
     }
     return buffer;
 }
 
 std::wstring FormatFixed(double value, int decimals) {
     wchar_t buffer[64]{};
-    StringCchPrintfW(buffer, _countof(buffer), L"%.*f", std::clamp(decimals, 0, 9), value);
+    std::swprintf(buffer, std::size(buffer), L"%.*f", std::clamp(decimals, 0, 9), value);
     return buffer;
 }
 

@@ -7,7 +7,7 @@
 #include "ui/ui_fonts.h"
 #include "ui/ui_paint.h"
 #include "platform/win32_utils.h"
-#include "core/hardware_info.h"
+#include "core/hardware_types.h"
 #include "wm_version.h"
 
 #include <objidl.h>

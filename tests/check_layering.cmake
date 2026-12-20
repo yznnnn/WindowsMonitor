@@ -24,9 +24,9 @@ check_forbidden_includes(core "platform/|ui/|app/")
 check_forbidden_includes(platform "ui/|app/")
 check_forbidden_includes(ui "app/|platform/settings[.]h")
 
-# wm_platform only shares the plain settings model with core. Allow that one
-# header explicitly so a Windows adapter cannot quietly grow a dependency on
-# collectors, PDH internals or UI-facing view models.
+# wm_platform only shares the plain settings model and its validation rule with
+# core. Allow those headers explicitly so a Windows adapter cannot quietly grow
+# a dependency on collectors, PDH internals or UI-facing view models.
 file(GLOB_RECURSE platform_sources
   "${SOURCE_DIR}/src/platform/*.cpp"
   "${SOURCE_DIR}/src/platform/*.h"
@@ -34,9 +34,11 @@ file(GLOB_RECURSE platform_sources
 foreach(source IN LISTS platform_sources)
   file(STRINGS "${source}" include_lines REGEX "^[ \t]*#[ \t]*include")
   foreach(line IN LISTS include_lines)
-    if(line MATCHES "core/" AND NOT line MATCHES "core/app_settings[.]h")
+    if(line MATCHES "core/" AND
+       NOT line MATCHES "core/(app_settings|settings_update)[.]h")
       file(RELATIVE_PATH relative "${SOURCE_DIR}" "${source}")
-      message(FATAL_ERROR "wm_platform may only include core/app_settings.h: ${relative}: ${line}")
+      message(FATAL_ERROR
+        "wm_platform may only include the core settings model headers: ${relative}: ${line}")
     endif()
   endforeach()
 endforeach()

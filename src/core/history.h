@@ -64,9 +64,9 @@ public:
     static constexpr double kTaskbarWindowSeconds = 30.0;
     static constexpr double kTaskbarBucketSeconds = 2.0;
 
-    // Records a timestamped, immutable snapshot. The QPC timestamp held in the
-    // snapshot is converted to seconds using the machine's QPC frequency.
-    void Append(const Snapshot& snapshot);
+    // Records a timestamped, immutable snapshot. The QPC frequency is supplied
+    // by the platform edge so this model stays independent of Win32 timing.
+    void Append(const Snapshot& snapshot, double qpcFrequency);
     // Deterministic variant used by tests and the preview harness. Time must
     // be monotonically non-decreasing for meaningful results.
     void AppendAt(double timeSeconds, const Snapshot& snapshot);
@@ -92,7 +92,6 @@ private:
     void Prune();
 
     std::deque<HistorySample> samples_;
-    double qpcFrequency_ = 0.0;
 };
 
 }  // namespace wm

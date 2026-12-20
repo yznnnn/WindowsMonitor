@@ -1,8 +1,10 @@
 #include "platform/settings.h"
 
+#include "core/settings_update.h"
+
 #include <windows.h>
 
-#include <algorithm>
+#include <limits>
 
 namespace wm {
 namespace {
@@ -116,24 +118,23 @@ UiSettings LoadUiSettings() {
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
         return settings;
     }
-    DWORD value = 0;
-    if (ReadDword(key, L"ThemePreference", value) &&
-        value <= static_cast<DWORD>(ThemePreference::Dark)) {
-        settings.themePreference = static_cast<ThemePreference>(value);
-    }
-    if (ReadDword(key, L"TaskbarMode", value) &&
-        value <= static_cast<DWORD>(TaskbarMode::HardwareOnly)) {
-        settings.taskbarMode = static_cast<TaskbarMode>(value);
-    }
-    if (ReadDword(key, L"TaskbarGpu", value) && value <= 64) {
-        settings.taskbarGpu = static_cast<int>(std::min<DWORD>(value, 64));
-    }
-    if (ReadDword(key, L"SampleIntervalMs", value) && (value == 1000 || value == 2000)) {
-        settings.intervalMs = static_cast<int>(value);
-    }
-    if (ReadDword(key, L"PanelHistorySec", value) && (value == 30 || value == 60)) {
-        settings.panelHistorySec = static_cast<int>(value);
-    }
+    const auto load = [&](const wchar_t* name, UiSettingField field) {
+        DWORD value = 0;
+        if (!ReadDword(key, name, value)) {
+            return;
+        }
+        // TaskbarGpu=-1 (automatic) is stored as a two's-complement DWORD.
+        if (value == std::numeric_limits<DWORD>::max()) {
+            TryApplyUiSetting(settings, field, -1);
+        } else if (value <= static_cast<DWORD>(std::numeric_limits<int>::max())) {
+            TryApplyUiSetting(settings, field, static_cast<int>(value));
+        }
+    };
+    load(L"ThemePreference", UiSettingField::ThemePreference);
+    load(L"TaskbarMode", UiSettingField::TaskbarMode);
+    load(L"TaskbarGpu", UiSettingField::TaskbarGpu);
+    load(L"SampleIntervalMs", UiSettingField::SamplingInterval);
+    load(L"PanelHistorySec", UiSettingField::HistoryWindow);
     RegCloseKey(key);
     return settings;
 }

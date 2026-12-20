@@ -1,21 +1,11 @@
 #include "core/history.h"
 #include "core/view_model.h"
 
-#include <windows.h>
-
 #include <algorithm>
 #include <cmath>
 
 namespace wm {
 namespace {
-
-double QueryFrequency() {
-    LARGE_INTEGER value{};
-    if (QueryPerformanceFrequency(&value) == FALSE || value.QuadPart <= 0) {
-        return 0.0;
-    }
-    return static_cast<double>(value.QuadPart);
-}
 
 std::optional<double> ValueForSeries(const HistorySample& sample, HistorySeries series,
                                      std::uint64_t gpuKey) {
@@ -56,12 +46,10 @@ std::optional<double> ValueForSeries(const HistorySample& sample, HistorySeries 
 
 }  // namespace
 
-void SampleHistory::Append(const Snapshot& snapshot) {
-    if (qpcFrequency_ <= 0.0) {
-        qpcFrequency_ = QueryFrequency();
-    }
-    const double seconds =
-        qpcFrequency_ > 0.0 ? static_cast<double>(snapshot.qpc) / qpcFrequency_ : 0.0;
+void SampleHistory::Append(const Snapshot& snapshot, double qpcFrequency) {
+    const double seconds = qpcFrequency > 0.0 && std::isfinite(qpcFrequency)
+                               ? static_cast<double>(snapshot.qpc) / qpcFrequency
+                               : 0.0;
     AppendAt(seconds, snapshot);
 }
 

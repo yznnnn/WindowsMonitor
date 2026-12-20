@@ -8,7 +8,8 @@ add_executable(WindowsMonitor WIN32
 target_link_libraries(WindowsMonitor PRIVATE
   wm_ui
   wm_platform
-  wm_core
+  wm_collectors
+  wm_model
   user32
   gdi32
   gdiplus

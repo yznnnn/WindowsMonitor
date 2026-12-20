@@ -48,6 +48,14 @@ constexpr float kPrimaryHeight = 172.0f;
 constexpr float kGpuRowHeight = 92.0f;
 constexpr float kNetworkHeight = 134.0f;
 constexpr float kFooterHeight = 38.0f;
+constexpr float kDetailHeight = 608.0f;
+constexpr float kScrollViewportTop = 56.0f;
+constexpr float kNetworkListTop = 391.0f;
+constexpr float kNetworkCardGap = 8.0f;
+constexpr float kNetworkCardHeaderHeight = 60.0f;
+constexpr float kNetworkAddressRowHeight = 32.0f;
+constexpr float kNetworkCardBottomPadding = 8.0f;
+constexpr float kNetworkListBottomPadding = 20.0f;
 constexpr int kMaxVisibleCores = 64;
 constexpr double kDownloadSparkMax = 3.0 * 1024.0 * 1024.0;
 constexpr double kUploadSparkMax = 256.0 * 1024.0;
@@ -201,6 +209,7 @@ struct RenderContext {
     std::size_t gpuRowSlots = 1;
     std::vector<FlyoutHitTarget>& hits;
     double gapSeconds = 1.75;
+    float networkScroll = 0.0f;
 };
 
 void AddHit(RenderContext& c, float left, float top, float right, float bottom, int command,
@@ -920,11 +929,93 @@ void DrawGpuDetail(RenderContext& c) {
     DrawInfoRows(c, 279.0f, rows, rowHeight);
 }
 
+struct NetworkAddressRow {
+    std::wstring label;
+    std::wstring value;
+    bool muted = false;
+};
+
+struct NetworkAdapterCard {
+    std::wstring name;
+    std::wstring description;
+    std::wstring typeLabel;
+    std::wstring status;
+    bool connected = false;
+    std::vector<NetworkAddressRow> addresses;
+    float height = 0.0f;
+};
+
+std::vector<NetworkAdapterCard> BuildNetworkAdapterCards(const Snapshot& snapshot) {
+    std::vector<NetworkAdapterCard> cards;
+    cards.reserve(snapshot.networks.size());
+    for (const NetworkInterfaceSample& network : snapshot.networks) {
+        NetworkAdapterCard card;
+        card.name = network.name.empty() ? network.description : network.name;
+        if (card.name.empty()) {
+            card.name = L"网络适配器";
+        }
+        if (!network.description.empty() && network.description != card.name) {
+            card.description = network.description;
+        }
+        card.typeLabel = network.hardware ? L"物理网卡" : L"虚拟网卡";
+        card.connected = network.connected;
+        card.status = network.connected ? L"已连接" : L"已断开";
+        if (network.connected) {
+            const std::wstring ipv4 = JoinStrings(network.ipv4Addresses, L" / ");
+            const std::wstring ipv6 = JoinStrings(network.ipv6Addresses, L" / ");
+            if (!ipv4.empty()) {
+                card.addresses.push_back({L"IPv4", ipv4, false});
+            }
+            if (!ipv6.empty()) {
+                card.addresses.push_back({L"IPv6", ipv6, false});
+            }
+            if (card.addresses.empty()) {
+                card.addresses.push_back({L"IP 地址", L"无 IP 地址", true});
+            }
+        } else {
+            card.addresses.push_back({L"IP 地址", L"未连接", true});
+        }
+        card.height = kNetworkCardHeaderHeight +
+                      static_cast<float>(card.addresses.size()) * kNetworkAddressRowHeight +
+                      kNetworkCardBottomPadding;
+        cards.push_back(std::move(card));
+    }
+    return cards;
+}
+
+float NetworkCardsBottom(const std::vector<NetworkAdapterCard>& cards) {
+    if (cards.empty()) {
+        return kNetworkListTop + 64.0f + kNetworkListBottomPadding;
+    }
+    float bottom = kNetworkListTop;
+    for (const NetworkAdapterCard& card : cards) {
+        bottom += card.height + kNetworkCardGap;
+    }
+    return bottom - kNetworkCardGap + kNetworkListBottomPadding;
+}
+
+float NetworkContentBottom(const Snapshot& snapshot) {
+    return NetworkCardsBottom(BuildNetworkAdapterCards(snapshot));
+}
+
 void DrawNetworkDetail(RenderContext& c) {
+    Graphics& g = c.g;
     UiFonts& f = c.fonts;
     const Palette& p = c.p;
+    const std::vector<NetworkAdapterCard> cards = BuildNetworkAdapterCards(c.snap);
+    const float contentBottom = NetworkCardsBottom(cards);
     const double range = static_cast<double>(c.settings.panelHistorySec);
     const PrimaryRate rate = PrimaryNetworkRate(c.snap);
+
+    // The adapter list can be much taller than the 608 DIP detail panel. Keep
+    // the header fixed and scroll the entire content area (graphs included).
+    // GDI+ clipping handles shapes and the GDI text pass gets the matching
+    // device clip from Paint (ClearType is emitted after the GDI+ bitmap).
+    const GraphicsState viewportState = g.Save();
+    g.SetClip(RectF(0.0f, kScrollViewportTop, kLogicalWidth, kDetailHeight - kScrollViewportTop),
+              Gdiplus::CombineModeReplace);
+    g.TranslateTransform(0.0f, -c.networkScroll);
+
     DrawGraphCard(c, 60.0f, 138.0f, L"下载",
                   rate.valid ? FormatByteRate(rate.receive) : L"—", p.down,
                   c.history.Series(HistorySeries::Download, 0, range), kDownloadSparkMax,
@@ -933,51 +1024,92 @@ void DrawNetworkDetail(RenderContext& c) {
                   rate.valid ? FormatByteRate(rate.transmit) : L"—", p.up,
                   c.history.Series(HistorySeries::Upload, 0, range), kUploadSparkMax,
                   L"256 KB/s");
-    DrawSection(c, 377.0f, L"网络适配器", L"");
+    int connectedCount = 0;
+    for (const NetworkAdapterCard& card : cards) {
+        connectedCount += card.connected ? 1 : 0;
+    }
+    const std::wstring sectionTail =
+        cards.empty() ? std::wstring()
+                      : L"已连接 " + std::to_wstring(connectedCount) + L" / " +
+                            std::to_wstring(cards.size());
+    DrawSection(c, 377.0f, L"网络适配器", sectionTail);
 
-    std::vector<InfoRow> rows;
-    for (std::size_t i = 0; i < c.snap.networks.size(); ++i) {
-        const NetworkInterfaceSample& network = c.snap.networks[i];
-        std::wstring displayName = network.name.empty() ? network.description : network.name;
-        if (displayName.empty()) {
-            displayName = L"网络适配器";
-        }
-        bool duplicateName = false;
-        for (std::size_t j = 0; j < c.snap.networks.size(); ++j) {
-            if (i != j && c.snap.networks[j].name == network.name && !network.description.empty()) {
-                duplicateName = true;
-                break;
+    float y = kNetworkListTop;
+    if (cards.empty()) {
+        DrawCard(c, 16.0f, y, 480.0f, 64.0f);
+        paint::DrawTextAt(g, c.snap.networkSampled ? L"未检测到网络适配器" : L"采样中…",
+                          f.info, p.muted, 34.0f, y + 38.0f);
+    } else {
+        for (std::size_t i = 0; i < cards.size(); ++i) {
+            const NetworkAdapterCard& card = cards[i];
+            DrawCard(c, 16.0f, y, 480.0f, card.height);
+
+            const float badgeTop = y + 11.0f;
+            paint::FillRoundedRect(g, 30.0f, badgeTop, 26.0f, 26.0f, 8.0f, p.soft);
+            paint::DrawTextAt(g, std::to_wstring(i + 1), f.small, p.mid, 43.0f,
+                              badgeTop + 17.5f, paint::HAlign::Center);
+
+            const Color statusColor = card.connected ? p.live : p.muted;
+            const float statusWidth = paint::MeasureText(g, card.status, f.small) + 20.0f;
+            const float statusLeft = 482.0f - statusWidth;
+            paint::FillRoundedRect(g, statusLeft, y + 10.0f, statusWidth, 22.0f, 11.0f,
+                                   WithAlpha(statusColor, 24));
+            paint::DrawTextAt(g, card.status, f.small, statusColor, 472.0f, y + 25.0f,
+                              paint::HAlign::Right);
+
+            const float nameMax = std::max(40.0f, statusLeft - 8.0f - 64.0f);
+            paint::DrawTextAt(g, paint::Ellipsize(g, card.name, f.cardTitle, nameMax),
+                              f.cardTitle, p.white, 64.0f, y + 28.0f);
+
+            const float typeWidth = paint::MeasureText(g, card.typeLabel, f.small);
+            if (!card.description.empty()) {
+                const float descriptionMax =
+                    std::max(40.0f, 482.0f - typeWidth - 12.0f - 64.0f);
+                paint::DrawTextAt(g,
+                                  paint::Ellipsize(g, card.description, f.small, descriptionMax),
+                                  f.small, p.muted, 64.0f, y + 48.0f);
             }
-        }
-        if (duplicateName) {
-            displayName += L" · " + network.description;
-        }
-        rows.push_back({displayName, network.connected ? L"已连接" : L"已断开",
-                        network.connected ? p.live : p.muted});
-        if (!network.connected) {
-            continue;
-        }
-        const std::wstring ipv4 = JoinStrings(network.ipv4Addresses, L" / ");
-        const std::wstring ipv6 = JoinStrings(network.ipv6Addresses, L" / ");
-        if (!ipv4.empty()) {
-            rows.push_back({L"IPv4", ipv4, p.white});
-        }
-        if (!ipv6.empty()) {
-            rows.push_back({L"IPv6", ipv6, p.white});
-        }
-        if (ipv4.empty() && ipv6.empty()) {
-            rows.push_back({L"IP 地址", L"无 IP 地址", p.muted});
-        }
-    }
-    if (rows.empty()) {
-        rows.push_back({L"网络", c.snap.networkSampled ? L"不可用" : L"采样中…", p.muted});
-    }
-    const float available = std::max(26.0f, 600.0f - 391.0f);
-    const float rowHeight = std::clamp(available / static_cast<float>(rows.size()), 26.0f, 41.0f);
-    DrawInfoRows(c, 391.0f, rows, rowHeight);
-    (void)f;
-}
+            paint::DrawTextAt(g, card.typeLabel, f.small, p.mid, 482.0f, y + 48.0f,
+                              paint::HAlign::Right);
 
+            for (std::size_t r = 0; r < card.addresses.size(); ++r) {
+                const float rowTop = y + kNetworkCardHeaderHeight +
+                                     static_cast<float>(r) * kNetworkAddressRowHeight;
+                DrawSeparator(g, 30.0f, rowTop, 482.0f, rowTop, p.rule);
+                const float baseline =
+                    rowTop + kNetworkAddressRowHeight / 2.0f + 4.8f;
+                const NetworkAddressRow& row = card.addresses[r];
+                const std::wstring value = paint::Ellipsize(g, row.value, f.info, 360.0f);
+                const float valueWidth = paint::MeasureText(g, value, f.info);
+                const float labelMax = std::max(40.0f, 452.0f - valueWidth - 16.0f);
+                paint::DrawTextAt(g, paint::Ellipsize(g, row.label, f.info, labelMax), f.info,
+                                  p.muted, 30.0f, baseline);
+                paint::DrawTextAt(g, value, f.info, row.muted ? p.muted : p.white, 482.0f,
+                                  baseline, paint::HAlign::Right);
+            }
+            y += card.height + kNetworkCardGap;
+        }
+        y -= kNetworkCardGap;
+    }
+    g.Restore(viewportState);
+
+    const float maxScroll = std::max(0.0f, contentBottom - kDetailHeight);
+    if (maxScroll > 0.0f) {
+        const float trackTop = 64.0f;
+        const float trackHeight = std::max(1.0f, kDetailHeight - 80.0f);
+        const float viewportHeight = kDetailHeight - kScrollViewportTop;
+        const float contentSpan = std::max(1.0f, contentBottom - kScrollViewportTop);
+        const float thumbHeight =
+            std::clamp(trackHeight * viewportHeight / contentSpan, 36.0f, trackHeight);
+        const float thumbTop =
+            trackTop + (trackHeight - thumbHeight) *
+                           std::clamp(c.networkScroll / maxScroll, 0.0f, 1.0f);
+        paint::FillRoundedRect(g, 501.0f, trackTop, 3.0f, trackHeight, 1.5f,
+                               WithAlpha(p.muted, 48));
+        paint::FillRoundedRect(g, 500.0f, thumbTop, 5.0f, thumbHeight, 2.5f,
+                               WithAlpha(p.mid, 190));
+    }
+}
 void DrawSelfDetail(RenderContext& c) {
     Graphics& g = c.g;
     UiFonts& f = c.fonts;
@@ -1185,6 +1317,7 @@ void Flyout::Show(const Snapshot& snapshot, bool paused, const SampleHistory& hi
         backStack_.push_back(FlyoutPage::Main);
     }
     detailGpu_ = 0;
+    networkScroll_ = 0.0f;
     gpuRowSlots_ = std::max<std::size_t>(1, snapshot.gpus.size());
     ResetHover();
 
@@ -1224,6 +1357,7 @@ void Flyout::Update(const Snapshot& snapshot, bool paused, const SampleHistory& 
     } else if (snapshot.detailsSampled) {
         gpuRowSlots_ = 1;
     }
+    ClampNetworkScroll();
     if (window_ != nullptr) {
         const bool visible = IsWindowVisible(window_) != FALSE;
         ApplyLayout(visible);
@@ -1303,6 +1437,7 @@ void Flyout::Navigate(FlyoutPage page, int gpuIndex) {
     if (page != page_) {
         backStack_.push_back(page_);
         page_ = page;
+        networkScroll_ = 0.0f;
     }
     ResetHover();
     const bool visible = IsWindowVisible(window_) != FALSE;
@@ -1324,12 +1459,42 @@ void Flyout::GoBack() {
     } else {
         page_ = FlyoutPage::Main;
     }
+    networkScroll_ = 0.0f;
     ResetHover();
     const bool visible = IsWindowVisible(window_) != FALSE;
     ApplyLayout(visible);
     InvalidateRect(window_, nullptr, FALSE);
     if (visible) {
         UpdateWindow(window_);
+    }
+}
+
+float Flyout::NetworkMaxScroll() const {
+    if (page_ != FlyoutPage::Network) {
+        return 0.0f;
+    }
+    return std::max(0.0f, NetworkContentBottom(snapshot_) - kDetailHeight);
+}
+
+void Flyout::ClampNetworkScroll() {
+    if (page_ != FlyoutPage::Network) {
+        networkScroll_ = 0.0f;
+        return;
+    }
+    networkScroll_ = std::clamp(networkScroll_, 0.0f, NetworkMaxScroll());
+}
+
+void Flyout::ScrollNetwork(float delta) {
+    if (page_ != FlyoutPage::Network) {
+        return;
+    }
+    const float next = std::clamp(networkScroll_ + delta, 0.0f, NetworkMaxScroll());
+    if (next == networkScroll_) {
+        return;
+    }
+    networkScroll_ = next;
+    if (window_ != nullptr) {
+        InvalidateRect(window_, nullptr, FALSE);
     }
 }
 
@@ -1529,6 +1694,18 @@ LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             HandleMouseLeave();
             return 0;
 
+        case WM_MOUSEWHEEL: {
+            if (page_ == FlyoutPage::Network) {
+                const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                if (delta != 0) {
+                    ScrollNetwork(-static_cast<float>(delta) /
+                                  static_cast<float>(WHEEL_DELTA) * 96.0f);
+                }
+                return 0;
+            }
+            break;
+        }
+
         case WM_LBUTTONUP:
             HandleClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             return 0;
@@ -1541,6 +1718,32 @@ LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             break;
 
         case WM_KEYDOWN:
+            if (page_ == FlyoutPage::Network) {
+                if (wParam == VK_NEXT) {
+                    ScrollNetwork(440.0f);
+                    return 0;
+                }
+                if (wParam == VK_PRIOR) {
+                    ScrollNetwork(-440.0f);
+                    return 0;
+                }
+                if (wParam == VK_DOWN) {
+                    ScrollNetwork(48.0f);
+                    return 0;
+                }
+                if (wParam == VK_UP) {
+                    ScrollNetwork(-48.0f);
+                    return 0;
+                }
+                if (wParam == VK_HOME) {
+                    ScrollNetwork(-1000000.0f);
+                    return 0;
+                }
+                if (wParam == VK_END) {
+                    ScrollNetwork(1000000.0f);
+                    return 0;
+                }
+            }
             if (wParam == VK_ESCAPE) {
                 if (page_ == FlyoutPage::Main) {
                     Hide();
@@ -1644,6 +1847,14 @@ void Flyout::Paint(HDC dc) {
                           GapThresholdSeconds()};
 
     DrawHeader(context, page_);
+    const bool clippedScrollView = page_ == FlyoutPage::Network;
+    if (clippedScrollView) {
+        networkScroll_ = std::clamp(networkScroll_, 0.0f, NetworkMaxScroll());
+        context.networkScroll = networkScroll_;
+        RECT textClip{0, static_cast<LONG>(std::lround(kScrollViewportTop * scale)), pixelWidth,
+                      pixelHeight};
+        paint::SetGdiTextClip(&textClip);
+    }
     switch (page_) {
         case FlyoutPage::Main: {
             DrawTopCard(context, true, 16.0f, 60.0f);
@@ -1674,6 +1885,9 @@ void Flyout::Paint(HDC dc) {
         case FlyoutPage::Settings:
             DrawSettingsDetail(context);
             break;
+    }
+    if (clippedScrollView) {
+        paint::SetGdiTextClip(nullptr);
     }
 
     if (hoverCommand_ != 0) {

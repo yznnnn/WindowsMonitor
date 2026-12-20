@@ -64,6 +64,9 @@ private:
     void HandleMouseLeave();
     void HandleClick(int x, int y);
     int HitTestLogical(float lx, float ly) const;
+    float NetworkMaxScroll() const;
+    void ClampNetworkScroll();
+    void ScrollNetwork(float delta);
     void Navigate(FlyoutPage page, int gpuIndex = -1);
     void GoBack();
     void PostAction(int action, int value = 0);
@@ -90,6 +93,7 @@ private:
     int hoverCommand_ = 0;
     int hoverValue_ = 0;
     bool trackingMouse_ = false;
+    float networkScroll_ = 0.0f;
 };
 
 }  // namespace wm

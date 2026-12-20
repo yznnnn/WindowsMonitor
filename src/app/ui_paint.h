@@ -73,6 +73,11 @@ void DrawTextAt(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::
 // opaque background.
 void BeginGdiTextPass(HDC dc, float deviceScale);
 void FlushGdiTextPass();
+// Restricts subsequently recorded GDI text operations to a device-space clip
+// rectangle (pass nullptr to remove the restriction). GDI+ clips do not apply
+// to text, which is drawn later on the device DC, so scrolling views must set
+// this too.
+void SetGdiTextClip(const RECT* deviceClip);
 
 // Transparent taskbar variant: ClearType glyphs are rendered into a grayscale
 // coverage mask, then composited into the premultiplied ARGB DIB. This gets

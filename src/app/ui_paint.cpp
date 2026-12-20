@@ -44,6 +44,8 @@ struct GdiTextOp {
     bool bold = false;
     bool numberFamily = false;
     HAlign align = HAlign::Left;
+    bool clipped = false;
+    RECT clipRect{};
 };
 
 struct GdiTextPass {
@@ -56,6 +58,8 @@ struct GdiTextPass {
 };
 
 GdiTextPass* g_gdiText = nullptr;
+bool g_gdiTextClipSet = false;
+RECT g_gdiTextClip{};
 
 HFONT GetGdiFont(GdiTextPass& pass, bool numberFamily, float logicalSize, bool bold) {
     const int px = std::max(1, static_cast<int>(std::lround(logicalSize * pass.scale)));
@@ -530,6 +534,8 @@ void DrawTextAt(Graphics& graphics, const std::wstring& text, Gdiplus::Font& fon
                     op.bold = (font.GetStyle() & Gdiplus::FontStyleBold) != 0;
                     op.numberFamily = isNumber;
                     op.align = align;
+                    op.clipped = g_gdiTextClipSet;
+                    op.clipRect = g_gdiTextClip;
                     g_gdiText->ops.push_back(std::move(op));
                     return;
                 }
@@ -549,6 +555,7 @@ void DrawTextAt(Graphics& graphics, const std::wstring& text, Gdiplus::Font& fon
 
 void BeginGdiTextPass(HDC dc, float deviceScale) {
     FlushGdiTextPass();
+    g_gdiTextClipSet = false;
     if (dc == nullptr || deviceScale <= 0.0f) {
         return;
     }
@@ -565,6 +572,15 @@ void BeginGdiTextPass(HDC dc, float deviceScale) {
     SetBkMode(dc, TRANSPARENT);
     SetTextAlign(dc, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
     g_gdiText = pass;
+}
+
+void SetGdiTextClip(const RECT* deviceClip) {
+    if (deviceClip == nullptr) {
+        g_gdiTextClipSet = false;
+        return;
+    }
+    g_gdiTextClip = *deviceClip;
+    g_gdiTextClipSet = true;
 }
 
 void FlushGdiTextPass() {
@@ -590,8 +606,10 @@ void FlushGdiTextPass() {
             x -= extent.cx;
         }
         const int y = static_cast<int>(std::lround(op.deviceBaseline));
-        ExtTextOutW(dc, x, y, 0, nullptr, op.text.c_str(), static_cast<UINT>(op.text.size()),
-                    nullptr);
+        RECT clip = op.clipRect;
+        ExtTextOutW(dc, x, y, op.clipped ? ETO_CLIPPED : 0,
+                    op.clipped ? &clip : nullptr, op.text.c_str(),
+                    static_cast<UINT>(op.text.size()), nullptr);
         SelectObject(dc, previous);
     }
     RestoreDC(dc, -1);
@@ -605,6 +623,7 @@ void FlushGdiTextPass() {
 
 void BeginGdiMaskTextPass(float deviceScale) {
     FlushGdiTextPass();
+    g_gdiTextClipSet = false;
     if (deviceScale <= 0.0f || !BrandGdiFontsAvailable()) {
         return;
     }

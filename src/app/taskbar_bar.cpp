@@ -740,9 +740,12 @@ void TaskbarBar::PaintBar(HWND window, HDC targetDc) {
                     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
                     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
                     graphics.SetPageUnit(UnitPixel);
+                    paint::BeginGdiMaskTextPass(static_cast<float>(bar->dpi) / 96.0f);
                     DrawContent(graphics, width, height, bar->horizontal, paused_, bar->dpi,
                                 snapshot_, *history_, settings_, lightTheme_, true);
+                    graphics.Flush();
                 }
+                paint::FlushGdiMaskTextPass(bits, width, height);
                 const HGDIOBJ oldBitmap = SelectObject(memoryDc, bitmap);
                 SIZE size{width, height};
                 POINT source{0, 0};
@@ -786,8 +789,21 @@ void PaintTaskbarForPreview(Gdiplus::Graphics& graphics, int pixelWidth, int pix
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
     graphics.SetPageUnit(UnitPixel);
-    DrawContent(graphics, pixelWidth, pixelHeight, true, paused, dpi, snapshot, history, settings,
-                lightTheme, true);
+    std::vector<std::uint8_t> bits(static_cast<std::size_t>(pixelWidth) * pixelHeight * 4);
+    Gdiplus::Bitmap image(pixelWidth, pixelHeight, pixelWidth * 4, PixelFormat32bppPARGB,
+                          bits.data());
+    {
+        Gdiplus::Graphics preview(&image);
+        preview.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        preview.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+        preview.SetPageUnit(UnitPixel);
+        paint::BeginGdiMaskTextPass(static_cast<float>(dpi) / 96.0f);
+        DrawContent(preview, pixelWidth, pixelHeight, true, paused, dpi, snapshot, history,
+                    settings, lightTheme, true);
+        preview.Flush();
+    }
+    paint::FlushGdiMaskTextPass(bits.data(), pixelWidth, pixelHeight);
+    graphics.DrawImage(&image, 0, 0);
 }
 
 }  // namespace wm

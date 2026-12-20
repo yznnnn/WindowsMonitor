@@ -2,12 +2,12 @@
 
 ## 版本号
 
-仓库根目录的 [`VERSION`](../VERSION) 是产品版本的唯一可写来源，当前为 `0.3.0`，遵循 SemVer 2.0.0：
+仓库根目录的 [`VERSION`](../VERSION) 是产品版本的唯一可写来源，当前为 `0.3.1`，遵循 SemVer 2.0.0：
 
 - 功能新增提升 `MINOR`，兼容性修复提升 `PATCH`，不兼容变更提升 `MAJOR`。已发布的版本号不重写，修复后发新版本。
-- 预发布版本写成 `0.3.0-rc.1`；Git tag 在版本前加 `v`，例如 `v0.3.0`。正式发布要求 tag 正好指向 `HEAD`。
+- 预发布版本写成 `0.3.1-rc.1`；Git tag 在版本前加 `v`，例如 `v0.3.1`。正式发布要求 tag 正好指向 `HEAD`。
 - CMake 读取 `VERSION` 生成构建目录下的 `generated/wm_version.h`、`windowsmonitor_version.rc` 和 `WindowsMonitor.manifest`，不要手动修改生成文件。
-- Windows 版本资源包含两个视图：`FileVersion` 固定四段数值（`0.3.0` 对应 `0.3.0.0`），`ProductVersion` 字符串保留完整 SemVer（含预发布后缀）。数值视图无法表达 `-rc.1`，也不参与预发布排序。
+- Windows 版本资源包含两个视图：`FileVersion` 固定四段数值（`0.3.1` 对应 `0.3.1.0`），`ProductVersion` 字符串保留完整 SemVer（含预发布后缀）。数值视图无法表达 `-rc.1`，也不参与预发布排序。
 - `VERSION` 变更后 CMake 会自动重新配置；详情弹窗、托盘菜单“关于”、`--version`、PE 版本资源使用同一份版本号。界面同时显示构建时的提交短哈希。
 
 ## 发布产物
@@ -15,7 +15,7 @@
 正式产物只有一个可执行文件：
 
 ```text
-dist\WindowsMonitor-0.3.0-win-x64.exe
+dist\WindowsMonitor-0.3.1-win-x64.exe
 ```
 
 它会导入的 DLL 只来自 Windows 系统目录（`KERNEL32`、`USER32`、`GDI32`、`gdiplus`、`pdh`、`dxgi`、`bcrypt` 等），不依赖 VC++ 运行库，也不要求主程序旁边放任何文件。主程序 manifest 为 `requireAdministrator`：每次启动都会弹出 UAC，确认后以管理员权限运行。诊断探针、温度探针、校准和测试工具仍是 `asInvoker`。可选温度功能的 13 个文件（辅助进程 exe + LibreHardwareMonitorLib 0.9.6 及其 11 个依赖 DLL）作为 RCDATA 内嵌在同一个 exe 中：
@@ -43,7 +43,7 @@ $env:Path = "D:\Tools\WindowsMonitor-toolchain\w64devkit\bin;$env:Path"
 
 1. 修改 `VERSION`、`CHANGELOG.md` 和需要更新的文档；运行测试。
 2. 提交全部修改。
-3. 创建指向该提交的 tag：`git tag -a v0.3.0 -m "WindowsMonitor 0.3.0"`。
+3. 创建指向该提交的 tag：`git tag -a v0.3.1 -m "WindowsMonitor 0.3.1"`。
 4. 运行发布脚本：
 
 ```powershell

@@ -5,6 +5,7 @@
 
 #include <objidl.h>
 #include <gdiplus.h>
+#include <windows.h>
 
 #include <string>
 #include <vector>
@@ -62,6 +63,23 @@ float TextAscent(Gdiplus::Font& font);
 void DrawTextAt(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::Font& font,
               const Gdiplus::Color& color, float x, float baseline,
               HAlign align = HAlign::Left);
+
+// The opaque flyout uses native GDI ClearType instead of GDI+ DrawString: the
+// GDI+ path applies only grayscale-style, unhinted anti-aliasing at the
+// non-integer DPI scale, which makes the embedded fonts look thin and fuzzy.
+// While this pass is active DrawTextAt records text operations; Flush draws
+// them onto the supplied device DC with the embedded private fonts. The
+// transparent taskbar keeps using the GDI+ path because ClearType requires an
+// opaque background.
+void BeginGdiTextPass(HDC dc, float deviceScale);
+void FlushGdiTextPass();
+
+// Transparent taskbar variant: ClearType glyphs are rendered into a grayscale
+// coverage mask, then composited into the premultiplied ARGB DIB. This gets
+// ClearType's hinted glyph shapes without colour fringes on an arbitrary
+// transparent background. Pass the same bits/flags used for the layered DIB.
+void BeginGdiMaskTextPass(float deviceScale);
+void FlushGdiMaskTextPass(void* premultipliedArgbBits, int width, int height);
 std::wstring Ellipsize(Gdiplus::Graphics& graphics, const std::wstring& text,
                        Gdiplus::Font& font, float maxWidth);
 

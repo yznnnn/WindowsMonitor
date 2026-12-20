@@ -1,11 +1,17 @@
 #include "app/ui_paint.h"
 
+#include "app/ui_fonts.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cwchar>
 #include <initializer_list>
+#include <map>
 #include <mutex>
+#include <tuple>
 #include <unordered_map>
+#include <vector>
 
 namespace wm::paint {
 namespace {
@@ -19,7 +25,61 @@ using Gdiplus::RectF;
 constexpr float kPi = 3.14159265358979323846f;
 
 std::mutex g_fontMetricsMutex;
-std::unordered_map<const Gdiplus::Font*, float> g_fontAscentRatio;
+
+struct FontMetrics {
+    float ascentRatio = 0.87f;
+    const Gdiplus::FontFamily* family = nullptr;
+};
+
+std::unordered_map<const Gdiplus::Font*, FontMetrics> g_fontAscentRatio;
+
+struct GdiTextOp {
+    std::wstring text;
+    Gdiplus::Color color;
+    float deviceX = 0.0f;
+    float deviceBaseline = 0.0f;
+    float logicalSize = 0.0f;
+    bool bold = false;
+    bool numberFamily = false;
+    HAlign align = HAlign::Left;
+};
+
+struct GdiTextPass {
+    HDC dc = nullptr;
+    float scale = 1.0f;
+    std::vector<GdiTextOp> ops;
+    // HFONTs stay alive for the whole paint pass, so layout measurements and
+    // the final draw use exactly the same font objects.
+    std::map<std::tuple<std::wstring, int, int>, HFONT> fonts;
+};
+
+GdiTextPass* g_gdiText = nullptr;
+
+HFONT GetGdiFont(GdiTextPass& pass, bool numberFamily, float logicalSize, bool bold) {
+    const int px = std::max(1, static_cast<int>(std::lround(logicalSize * pass.scale)));
+    const int weight = bold ? FW_BOLD : FW_NORMAL;
+    const std::wstring face = numberFamily ? BrandNumberGdiFace() : BrandUiGdiFace();
+    const auto key = std::make_tuple(face, px, weight);
+    const auto found = pass.fonts.find(key);
+    if (found != pass.fonts.end()) {
+        return found->second;
+    }
+    HFONT font = CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             DEFAULT_PITCH | FF_DONTCARE, face.c_str());
+    pass.fonts.emplace(key, font);
+    return font;
+}
+
+bool LookupFontMetrics(const Gdiplus::Font& font, FontMetrics& metrics) {
+    const std::lock_guard<std::mutex> lock(g_fontMetricsMutex);
+    const auto found = g_fontAscentRatio.find(&font);
+    if (found == g_fontAscentRatio.end() || found->second.family == nullptr) {
+        return false;
+    }
+    metrics = found->second;
+    return true;
+}
 
 float Clamp01(double value) {
     if (!std::isfinite(value)) {
@@ -315,6 +375,24 @@ float MeasureText(Graphics& graphics, const std::wstring& text, Gdiplus::Font& f
     if (text.empty()) {
         return 0.0f;
     }
+    if (g_gdiText != nullptr) {
+        FontMetrics metrics;
+        if (LookupFontMetrics(font, metrics)) {
+            const bool numberFamily = metrics.family == &BrandNumberFontFamily();
+            const bool bold = (font.GetStyle() & Gdiplus::FontStyleBold) != 0;
+            HFONT gdiFont = GetGdiFont(*g_gdiText, numberFamily, font.GetSize(), bold);
+            if (gdiFont != nullptr) {
+                const HGDIOBJ previous = SelectObject(g_gdiText->dc, gdiFont);
+                SIZE extent{};
+                const BOOL ok = GetTextExtentPoint32W(
+                    g_gdiText->dc, text.c_str(), static_cast<int>(text.size()), &extent);
+                SelectObject(g_gdiText->dc, previous);
+                if (ok != FALSE) {
+                    return static_cast<float>(extent.cx) / g_gdiText->scale;
+                }
+            }
+        }
+    }
     Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
     format.SetFormatFlags(format.GetFormatFlags() | Gdiplus::StringFormatFlagsNoWrap |
                           Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
@@ -337,7 +415,7 @@ void RegisterFontMetrics(const Gdiplus::Font& font, const Gdiplus::FontFamily& f
         ratio = static_cast<float>(ascent) / static_cast<float>(em);
     }
     const std::lock_guard<std::mutex> lock(g_fontMetricsMutex);
-    g_fontAscentRatio[&font] = ratio;
+    g_fontAscentRatio[&font] = FontMetrics{ratio, &family};
 }
 
 float TextAscent(Gdiplus::Font& font) {
@@ -350,7 +428,7 @@ float TextAscent(Gdiplus::Font& font) {
         const std::lock_guard<std::mutex> lock(g_fontMetricsMutex);
         const auto found = g_fontAscentRatio.find(&font);
         if (found != g_fontAscentRatio.end()) {
-            ratio = found->second;
+            ratio = found->second.ascentRatio;
         }
     }
     return font.GetSize() * ratio;
@@ -361,6 +439,32 @@ void DrawTextAt(Graphics& graphics, const std::wstring& text, Gdiplus::Font& fon
     if (text.empty()) {
         return;
     }
+    if (g_gdiText != nullptr) {
+        FontMetrics metrics;
+        if (LookupFontMetrics(font, metrics)) {
+            const auto* family = metrics.family;
+            const bool isUi = family == &BrandUiFontFamily();
+            const bool isNumber = family == &BrandNumberFontFamily();
+            if (isUi || isNumber) {
+                Gdiplus::Matrix transform;
+                if (graphics.GetTransform(&transform) == Gdiplus::Ok) {
+                    PointF point(x, baseline);
+                    transform.TransformPoints(&point, 1);
+                    GdiTextOp op;
+                    op.text = text;
+                    op.color = color;
+                    op.deviceX = point.X;
+                    op.deviceBaseline = point.Y;
+                    op.logicalSize = font.GetSize();
+                    op.bold = (font.GetStyle() & Gdiplus::FontStyleBold) != 0;
+                    op.numberFamily = isNumber;
+                    op.align = align;
+                    g_gdiText->ops.push_back(std::move(op));
+                    return;
+                }
+            }
+        }
+    }
     if (align != HAlign::Left) {
         const float width = MeasureText(graphics, text, font);
         x -= align == HAlign::Center ? width / 2.0f : width;
@@ -370,6 +474,181 @@ void DrawTextAt(Graphics& graphics, const std::wstring& text, Gdiplus::Font& fon
     format.SetFormatFlags(format.GetFormatFlags() | Gdiplus::StringFormatFlagsNoWrap);
     graphics.DrawString(text.c_str(), static_cast<INT>(text.size()), &font,
                         PointF(x, baseline - TextAscent(font)), &format, &brush);
+}
+
+void BeginGdiTextPass(HDC dc, float deviceScale) {
+    FlushGdiTextPass();
+    if (dc == nullptr || deviceScale <= 0.0f) {
+        return;
+    }
+    if (!BrandGdiFontsAvailable()) {
+        return;
+    }
+    auto* pass = new GdiTextPass();
+    pass->dc = dc;
+    pass->scale = deviceScale;
+    if (SaveDC(dc) == 0) {
+        delete pass;
+        return;
+    }
+    SetBkMode(dc, TRANSPARENT);
+    SetTextAlign(dc, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
+    g_gdiText = pass;
+}
+
+void FlushGdiTextPass() {
+    GdiTextPass* pass = g_gdiText;
+    if (pass == nullptr) {
+        return;
+    }
+    g_gdiText = nullptr;
+    HDC dc = pass->dc;
+    for (const GdiTextOp& op : pass->ops) {
+        HFONT font = GetGdiFont(*pass, op.numberFamily, op.logicalSize, op.bold);
+        if (font == nullptr) {
+            continue;
+        }
+        const HGDIOBJ previous = SelectObject(dc, font);
+        SetTextColor(dc, RGB(op.color.GetR(), op.color.GetG(), op.color.GetB()));
+        SIZE extent{};
+        GetTextExtentPoint32W(dc, op.text.c_str(), static_cast<int>(op.text.size()), &extent);
+        int x = static_cast<int>(std::lround(op.deviceX));
+        if (op.align == HAlign::Center) {
+            x -= extent.cx / 2;
+        } else if (op.align == HAlign::Right) {
+            x -= extent.cx;
+        }
+        const int y = static_cast<int>(std::lround(op.deviceBaseline));
+        ExtTextOutW(dc, x, y, 0, nullptr, op.text.c_str(), static_cast<UINT>(op.text.size()),
+                    nullptr);
+        SelectObject(dc, previous);
+    }
+    RestoreDC(dc, -1);
+    for (const auto& entry : pass->fonts) {
+        if (entry.second != nullptr) {
+            DeleteObject(entry.second);
+        }
+    }
+    delete pass;
+}
+
+void BeginGdiMaskTextPass(float deviceScale) {
+    FlushGdiTextPass();
+    if (deviceScale <= 0.0f || !BrandGdiFontsAvailable()) {
+        return;
+    }
+    auto* pass = new GdiTextPass();
+    pass->dc = CreateCompatibleDC(nullptr);
+    if (pass->dc == nullptr) {
+        delete pass;
+        return;
+    }
+    pass->scale = deviceScale;
+    SetBkMode(pass->dc, TRANSPARENT);
+    SetTextAlign(pass->dc, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
+    g_gdiText = pass;
+}
+
+void FlushGdiMaskTextPass(void* premultipliedArgbBits, int width, int height) {
+    GdiTextPass* pass = g_gdiText;
+    if (pass == nullptr) {
+        return;
+    }
+    g_gdiText = nullptr;
+    HDC dc = pass->dc;
+    if (premultipliedArgbBits == nullptr || width <= 0 || height <= 0 || dc == nullptr) {
+        for (const auto& entry : pass->fonts) {
+            if (entry.second != nullptr) {
+                DeleteObject(entry.second);
+            }
+        }
+        if (dc != nullptr) {
+            DeleteDC(dc);
+        }
+        delete pass;
+        return;
+    }
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* maskBits = nullptr;
+    HBITMAP mask = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &maskBits, nullptr, 0);
+    if (mask != nullptr && maskBits != nullptr) {
+        std::memset(maskBits, 0, static_cast<std::size_t>(width) * height * 4);
+        const HGDIOBJ previous = SelectObject(dc, mask);
+        SetTextColor(dc, RGB(255, 255, 255));
+        auto* pixels = static_cast<std::uint32_t*>(premultipliedArgbBits);
+        auto* maskPixels = static_cast<const std::uint32_t*>(maskBits);
+        for (const GdiTextOp& op : pass->ops) {
+            HFONT font = GetGdiFont(*pass, op.numberFamily, op.logicalSize, op.bold);
+            if (font == nullptr) {
+                continue;
+            }
+            const HGDIOBJ oldFont = SelectObject(dc, font);
+            SIZE extent{};
+            GetTextExtentPoint32W(dc, op.text.c_str(), static_cast<int>(op.text.size()),
+                                  &extent);
+            int x = static_cast<int>(std::lround(op.deviceX));
+            if (op.align == HAlign::Center) {
+                x -= extent.cx / 2;
+            } else if (op.align == HAlign::Right) {
+                x -= extent.cx;
+            }
+            const int y = static_cast<int>(std::lround(op.deviceBaseline));
+            // Clear previous glyph coverage, render this run in white on black
+            // using ClearType, then treat max(R,G,B) as grayscale coverage.
+            PatBlt(dc, 0, 0, width, height, BLACKNESS);
+            ExtTextOutW(dc, x, y, 0, nullptr, op.text.c_str(),
+                        static_cast<UINT>(op.text.size()), nullptr);
+            GdiFlush();
+            const int left = std::max(0, x - 4);
+            const int right = std::min(width, x + static_cast<int>(extent.cx) + 4);
+            const int top = std::max(0, y - static_cast<int>(extent.cy) - 2);
+            const int bottom = std::min(height, y + static_cast<int>(extent.cy) + 2);
+            const unsigned sr = op.color.GetR();
+            const unsigned sg = op.color.GetG();
+            const unsigned sb = op.color.GetB();
+            for (int py = top; py < bottom; ++py) {
+                for (int px = left; px < right; ++px) {
+                    const std::uint32_t m = maskPixels[py * width + px];
+                    const unsigned r = m & 0xFFu;
+                    const unsigned g = (m >> 8) & 0xFFu;
+                    const unsigned b = (m >> 16) & 0xFFu;
+                    const unsigned coverage = std::max(r, std::max(g, b));
+                    if (coverage == 0) {
+                        continue;
+                    }
+                    std::uint32_t& dest = pixels[py * width + px];
+                    const unsigned dR = (dest >> 16) & 0xFFu;
+                    const unsigned dG = (dest >> 8) & 0xFFu;
+                    const unsigned dB = dest & 0xFFu;
+                    const unsigned dA = (dest >> 24) & 0xFFu;
+                    const unsigned inverse = 255u - coverage;
+                    const unsigned outR = (sr * coverage + dR * inverse + 127u) / 255u;
+                    const unsigned outG = (sg * coverage + dG * inverse + 127u) / 255u;
+                    const unsigned outB = (sb * coverage + dB * inverse + 127u) / 255u;
+                    const unsigned outA = std::min(255u, coverage + (dA * inverse + 127u) / 255u);
+                    dest = (outA << 24) | (outR << 16) | (outG << 8) | outB;
+                }
+            }
+            SelectObject(dc, oldFont);
+        }
+        SelectObject(dc, previous);
+    }
+    if (mask != nullptr) {
+        DeleteObject(mask);
+    }
+    DeleteDC(dc);
+    for (const auto& entry : pass->fonts) {
+        if (entry.second != nullptr) {
+            DeleteObject(entry.second);
+        }
+    }
+    delete pass;
 }
 
 std::wstring Ellipsize(Graphics& graphics, const std::wstring& text, Gdiplus::Font& font,

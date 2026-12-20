@@ -16,4 +16,10 @@ void UnloadBrandFonts();
 const Gdiplus::FontFamily& BrandUiFontFamily();
 const Gdiplus::FontFamily& BrandNumberFontFamily();
 
+// Face names and availability for the native GDI ClearType path. They resolve
+// to the same embedded families (or the same Windows fallbacks).
+const wchar_t* BrandUiGdiFace();
+const wchar_t* BrandNumberGdiFace();
+bool BrandGdiFontsAvailable();
+
 }  // namespace wm

@@ -2,6 +2,13 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
+## [0.3.1] - 2026-12-20
+
+### 修复
+
+- 修复 0.3.0 界面文字发虚：主面板改用原生 GDI ClearType 将内嵌 Inter / Noto Sans SC 字体直接绘制到不透明的窗口 DC；透明任务栏先用 ClearType 生成灰度覆盖掩码，再按预乘 alpha 合成，避免彩色描边。图标和图表继续由 GDI+ 绘制，字体资源缺失时自动回退到原 GDI+ 路径。
+- 修复主面板最外一行像素可能残留未初始化位图内容。
+
 ## [0.3.0] - 2026-12-20
 
 ### 变更

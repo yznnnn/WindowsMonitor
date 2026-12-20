@@ -29,6 +29,9 @@ struct BrandFontStore {
     std::unique_ptr<Gdiplus::FontFamily> number;
     std::unique_ptr<Gdiplus::FontFamily> ui;
     std::wstring directory;
+    std::vector<std::wstring> gdiFontFiles;
+    bool gdiUi = false;
+    bool gdiNumber = false;
 };
 
 BrandFontStore* g_store = nullptr;
@@ -156,6 +159,19 @@ bool LoadBrandFonts() {
                 notoLoaded = notoLoaded || status == Gdiplus::Ok;
             }
         }
+        // GDI ClearType path for the opaque flyout. FR_PRIVATE keeps the
+        // embedded fonts out of the machine's installed font list.
+        for (const FontAsset& asset : kFontAssets) {
+            const std::wstring path = JoinPath(store->directory, asset.fileName);
+            if (AddFontResourceExW(path.c_str(), FR_PRIVATE, nullptr) != 0) {
+                store->gdiFontFiles.push_back(path);
+                if (asset.resourceId == 201 || asset.resourceId == 202) {
+                    store->gdiNumber = true;
+                } else {
+                    store->gdiUi = true;
+                }
+            }
+        }
     }
     if (interLoaded) {
         // The opsz=14 Text instance is the family GDI+ exposes as "Inter Text".
@@ -178,6 +194,11 @@ bool LoadBrandFonts() {
 }
 
 void UnloadBrandFonts() {
+    if (g_store != nullptr) {
+        for (const std::wstring& path : g_store->gdiFontFiles) {
+            RemoveFontResourceExW(path.c_str(), FR_PRIVATE, nullptr);
+        }
+    }
     delete g_store;
     g_store = nullptr;
 }
@@ -190,6 +211,21 @@ const Gdiplus::FontFamily& BrandUiFontFamily() {
 const Gdiplus::FontFamily& BrandNumberFontFamily() {
     EnsureLoaded();
     return *g_store->number;
+}
+
+const wchar_t* BrandUiGdiFace() {
+    EnsureLoaded();
+    return g_store->gdiUi ? L"Noto Sans SC" : L"Microsoft YaHei UI";
+}
+
+const wchar_t* BrandNumberGdiFace() {
+    EnsureLoaded();
+    return g_store->gdiNumber ? L"Inter" : L"Segoe UI";
+}
+
+bool BrandGdiFontsAvailable() {
+    EnsureLoaded();
+    return g_store->gdiUi && g_store->gdiNumber;
 }
 
 }  // namespace wm

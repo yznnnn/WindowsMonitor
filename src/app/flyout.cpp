@@ -1596,10 +1596,20 @@ void Flyout::Paint(HDC dc) {
     const float panelWidth = static_cast<float>(pixelWidth) / scale;
     const float panelHeight = static_cast<float>(pixelHeight) / scale;
 
+    // The opaque flyout draws all text with native GDI ClearType on the final
+    // device DC. GDI+ text aliasing looked thin and fuzzy at non-integer DPI
+    // scales. Text operations are collected while shapes render into the
+    // premultiplied bitmap, then flushed over the blitted bitmap below.
+    paint::BeginGdiTextPass(dc, scale);
+
     const Palette palette = MakePalette(lightTheme_);
     UiFonts fonts;
     hitTargets_.clear();
 
+    // Fill the full client first so the outermost pixel row never retains
+    // uninitialised/recycled bitmap memory. SetWindowRgn provides the rounded
+    // window silhouette.
+    graphics.Clear(palette.bg);
     paint::FillRoundedRect(graphics, 0.0f, 0.0f, panelWidth, panelHeight, kWindowRadius,
                            palette.bg);
     paint::DrawRoundedOutline(graphics, 0.5f, 0.5f, panelWidth - 1.0f, panelHeight - 1.0f,
@@ -1664,8 +1674,12 @@ void Flyout::Paint(HDC dc) {
         }
     }
 
-    Gdiplus::Graphics target(dc);
-    target.DrawImage(&bitmap, 0, 0);
+    {
+        Gdiplus::Graphics target(dc);
+        target.DrawImage(&bitmap, 0, 0);
+        target.Flush();
+    }
+    paint::FlushGdiTextPass();
 }
 
 }  // namespace wm

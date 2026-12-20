@@ -1586,6 +1586,24 @@ void Flyout::Paint(HDC dc) {
     if (pixelWidth <= 0 || pixelHeight <= 0) {
         return;
     }
+
+    // Compose shapes and ClearType text off-screen, then present once. Drawing
+    // ClearType straight onto the window after the GDI+ image produced two
+    // separate surface updates per paint and was visible as a ~1 Hz flash.
+    HDC backDc = CreateCompatibleDC(dc);
+    HBITMAP backBitmap =
+        backDc != nullptr ? CreateCompatibleBitmap(dc, pixelWidth, pixelHeight) : nullptr;
+    HGDIOBJ previousBackBitmap = nullptr;
+    if (backBitmap != nullptr) {
+        previousBackBitmap = SelectObject(backDc, backBitmap);
+    } else {
+        if (backDc != nullptr) {
+            DeleteDC(backDc);
+            backDc = nullptr;
+        }
+    }
+    HDC textDc = backDc != nullptr ? backDc : dc;
+
     Gdiplus::Bitmap bitmap(pixelWidth, pixelHeight, PixelFormat32bppPARGB);
     Graphics graphics(&bitmap);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -1596,11 +1614,11 @@ void Flyout::Paint(HDC dc) {
     const float panelWidth = static_cast<float>(pixelWidth) / scale;
     const float panelHeight = static_cast<float>(pixelHeight) / scale;
 
-    // The opaque flyout draws all text with native GDI ClearType on the final
-    // device DC. GDI+ text aliasing looked thin and fuzzy at non-integer DPI
-    // scales. Text operations are collected while shapes render into the
-    // premultiplied bitmap, then flushed over the blitted bitmap below.
-    paint::BeginGdiTextPass(dc, scale);
+    // The opaque flyout draws all text with native GDI ClearType. GDI+ text
+    // aliasing looked thin and fuzzy at non-integer DPI scales. Text operations
+    // are collected while shapes render, then flushed into the same off-screen
+    // buffer before a single BitBlt to the window.
+    paint::BeginGdiTextPass(textDc, scale);
 
     const Palette palette = MakePalette(lightTheme_);
     UiFonts fonts;
@@ -1674,12 +1692,27 @@ void Flyout::Paint(HDC dc) {
         }
     }
 
-    {
-        Gdiplus::Graphics target(dc);
-        target.DrawImage(&bitmap, 0, 0);
-        target.Flush();
+    if (backBitmap != nullptr) {
+        {
+            Gdiplus::Graphics target(backDc);
+            target.DrawImage(&bitmap, 0, 0);
+            target.Flush();
+        }
+        paint::FlushGdiTextPass();
+        BitBlt(dc, 0, 0, pixelWidth, pixelHeight, backDc, 0, 0, SRCCOPY);
+        SelectObject(backDc, previousBackBitmap);
+        DeleteObject(backBitmap);
+        DeleteDC(backDc);
+    } else {
+        // Allocation fallback: still functional, but may expose the intermediate
+        // frame. The desktop normally has enough GDI bitmap memory for one panel.
+        {
+            Gdiplus::Graphics target(dc);
+            target.DrawImage(&bitmap, 0, 0);
+            target.Flush();
+        }
+        paint::FlushGdiTextPass();
     }
-    paint::FlushGdiTextPass();
 }
 
 }  // namespace wm

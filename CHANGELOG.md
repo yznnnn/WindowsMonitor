@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
+## [0.3.2] - 2026-12-20
+
+### 修复
+
+- 修复 0.3.1 打开主面板后的可见频闪：ClearType 文字原先在 GDI+ 图像提交到窗口之后直接画到窗口 DC，形成两次可见的表面更新。现在先将面板内容（GDI+ 图形 + ClearType 文字）合成到同一张离屏位图，再用一次 `BitBlt` 提交到窗口，消除中间帧。
+
 ## [0.3.1] - 2026-12-20
 
 ### 修复

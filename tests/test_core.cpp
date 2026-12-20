@@ -301,10 +301,26 @@ void TestEmbeddedTemperaturePayload() {
         const std::filesystem::path helper(first);
         const std::filesystem::path payloadDirectory = helper.parent_path();
         Expect(std::filesystem::exists(helper), "extracted helper executable should exist");
-        Expect(std::filesystem::exists(payloadDirectory / L"LibreHardwareMonitorLib.dll"),
-               "extracted LibreHardwareMonitorLib.dll should exist");
-        Expect(std::filesystem::exists(payloadDirectory / L"HidSharp.dll"),
-               "extracted HidSharp.dll should exist");
+        const wchar_t* kPayloadFiles[] = {
+            L"LibreHardwareMonitorLib.dll",
+            L"HidSharp.dll",
+            L"DiskInfoToolkit.dll",
+            L"RAMSPDToolkit-NDD.dll",
+            L"BlackSharp.Core.dll",
+            L"System.Memory.dll",
+            L"System.Buffers.dll",
+            L"System.Numerics.Vectors.dll",
+            L"System.Runtime.CompilerServices.Unsafe.dll",
+            L"System.Security.AccessControl.dll",
+            L"System.Security.Principal.Windows.dll",
+            L"System.Threading.AccessControl.dll",
+        };
+        for (const wchar_t* name : kPayloadFiles) {
+            if (!std::filesystem::exists(payloadDirectory / name)) {
+                std::fprintf(stderr, "missing extracted payload file: %s\n", Utf8(name).c_str());
+                Expect(false, "all embedded temperature payload files should exist");
+            }
+        }
         Expect(payloadDirectory.parent_path() == root,
                "payload should be extracted below the supplied runtime root");
         Expect(payloadDirectory.filename().wstring().size() == 64,

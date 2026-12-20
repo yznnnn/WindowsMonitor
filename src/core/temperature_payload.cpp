@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -18,11 +19,31 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr UINT kSensorHostResource = 301;
-constexpr UINT kLibreHardwareMonitorResource = 302;
-constexpr UINT kHidSharpResource = 303;
 constexpr std::size_t kSha256Bytes = 32;
 constexpr std::size_t kMaxPayloadFileBytes = 64 * 1024 * 1024;
+
+struct PayloadSpec {
+    UINT resourceId;
+    const wchar_t* name;
+};
+
+// Keep this list in sync with WM_LHM_FILES / the generated temperature_payload.rc
+// in CMakeLists.txt. The first resource is the helper executable.
+constexpr PayloadSpec kPayloadSpecs[] = {
+    {301, L"WindowsMonitor.SensorHost.exe"},
+    {302, L"LibreHardwareMonitorLib.dll"},
+    {303, L"HidSharp.dll"},
+    {304, L"DiskInfoToolkit.dll"},
+    {305, L"RAMSPDToolkit-NDD.dll"},
+    {306, L"BlackSharp.Core.dll"},
+    {307, L"System.Memory.dll"},
+    {308, L"System.Buffers.dll"},
+    {309, L"System.Numerics.Vectors.dll"},
+    {310, L"System.Runtime.CompilerServices.Unsafe.dll"},
+    {311, L"System.Security.AccessControl.dll"},
+    {312, L"System.Security.Principal.Windows.dll"},
+    {313, L"System.Threading.AccessControl.dll"},
+};
 
 struct PayloadFile {
     UINT resourceId;
@@ -42,16 +63,13 @@ std::wstring ErrorWithCode(const wchar_t* what, DWORD code) {
            L"）";
 }
 
-bool LoadPayload(std::array<PayloadFile, 3>& files, std::wstring* error) {
-    static constexpr UINT kResourceIds[] = {
-        kSensorHostResource, kLibreHardwareMonitorResource, kHidSharpResource};
-    static constexpr const wchar_t* kFileNames[] = {
-        L"WindowsMonitor.SensorHost.exe", L"LibreHardwareMonitorLib.dll", L"HidSharp.dll"};
-
+bool LoadPayload(std::vector<PayloadFile>& files, std::wstring* error) {
     const HMODULE module = GetModuleHandleW(nullptr);
-    for (std::size_t i = 0; i < files.size(); ++i) {
+    files.clear();
+    files.reserve(std::size(kPayloadSpecs));
+    for (const PayloadSpec& spec : kPayloadSpecs) {
         const HRSRC resource =
-            FindResourceW(module, MAKEINTRESOURCEW(kResourceIds[i]), MAKEINTRESOURCEW(10));
+            FindResourceW(module, MAKEINTRESOURCEW(spec.resourceId), MAKEINTRESOURCEW(10));
         if (resource == nullptr) {
             SetError(error, L"当前构建没有内置温度辅助进程");
             return false;
@@ -63,7 +81,8 @@ bool LoadPayload(std::array<PayloadFile, 3>& files, std::wstring* error) {
             SetError(error, L"内置温度辅助进程资源损坏");
             return false;
         }
-        files[i] = PayloadFile{kResourceIds[i], kFileNames[i], data, static_cast<std::size_t>(size)};
+        files.push_back(
+            PayloadFile{spec.resourceId, spec.name, data, static_cast<std::size_t>(size)});
     }
     return true;
 }
@@ -111,7 +130,7 @@ std::wstring HexDigest(const std::array<unsigned char, kSha256Bytes>& digest) {
     return text;
 }
 
-bool ComputePayloadKey(const std::array<PayloadFile, 3>& files, std::wstring& key) {
+bool ComputePayloadKey(const std::vector<PayloadFile>& files, std::wstring& key) {
     std::vector<unsigned char> concatenated;
     std::size_t totalSize = 0;
     for (const PayloadFile& file : files) {
@@ -172,7 +191,7 @@ bool FileMatches(const fs::path& path, const PayloadFile& expected) {
            std::memcmp(actual.data(), expected.data, actual.size()) == 0;
 }
 
-bool DirectoryMatches(const fs::path& directory, const std::array<PayloadFile, 3>& files) {
+bool DirectoryMatches(const fs::path& directory, const std::vector<PayloadFile>& files) {
     for (const PayloadFile& file : files) {
         if (!FileMatches(directory / file.name, file)) {
             return false;
@@ -212,7 +231,7 @@ bool WritePayloadFile(const fs::path& path, const PayloadFile& file, DWORD& erro
     return ok;
 }
 
-void RemovePayloadFiles(const fs::path& directory, const std::array<PayloadFile, 3>& files) {
+void RemovePayloadFiles(const fs::path& directory, const std::vector<PayloadFile>& files) {
     std::error_code ignored;
     for (const PayloadFile& file : files) {
         fs::remove(directory / file.name, ignored);
@@ -266,7 +285,7 @@ std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std:
         return {};
     }
 
-    std::array<PayloadFile, 3> files{};
+    std::vector<PayloadFile> files;
     if (!LoadPayload(files, error)) {
         return {};
     }

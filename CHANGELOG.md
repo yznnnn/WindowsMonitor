@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
+## [0.2.2] - 2026-12-20
+
+### 修复
+
+- 温度模块从 LibreHardwareMonitorLib 0.9.4 升级到 0.9.6，彻底移除 WinRing0；不再触发 Defender 的 `VulnerableDriver:WinNT/Winring0` 告警。
+- 温度辅助进程的载荷扩展为 1 个 exe 和 12 个 DLL（LHM 0.9.6 及其最小依赖闭包），仍全部内嵌在发布 exe 中、按需解包。
+- LHM 0.9.6 的 CPU 温度需要单独安装 PawnIO（2.2.0，官方签名安装包）；未安装 PawnIO 时 GPU 温度仍可用，CPU 温度显示不可用，不会伪造。
+
+### 变更
+
+- 温度资源改用 0.9.6 的 net472/win-x64 版本：DiskInfoToolkit 1.1.2、RAMSPDToolkit-NDD 1.4.2、HidSharp 2.6.4、BlackSharp.Core 1.0.7 以及所需的 Microsoft 运行时程序集；更新第三方许可证说明。
+- 当前 `VERSION` 为 `0.2.2`，发布产物为 `WindowsMonitor-0.2.2-win-x64.exe`。
+
 ## [0.2.1] - 2026-12-20
 
 ### 变更

@@ -17,7 +17,7 @@
 | GPU | DXGI 枚举适配器 + PDH `GPU Engine` / `GPU Adapter Memory`，已实现 |
 | GPU 驱动版本 | SetupAPI 显示设备属性，按 LUID 关联 DXGI 适配器；NVIDIA 短版本号和 CUDA 版本来自 NVML，已实现 |
 | 每网卡网速与 IP | IP Helper `GetAdaptersAddresses`（首选单播地址）+ `GetIfTable2`，64 位收发字节计数差值 / QPC 实际间隔，已实现 |
-| 温度 | 独立可选的 `SensorHost.exe`，.NET Framework C# + LibreHardwareMonitorLib 0.9.4，命名管道 IPC，已实现 |
+| 温度 | 独立可选的 `SensorHost.exe`，.NET Framework C# + LibreHardwareMonitorLib 0.9.6（CPU 温度需要 PawnIO 2.2.0），命名管道 IPC，已实现 |
 | 任务栏监控条 | 每个 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 一个无激活透明子窗口，每屏独立 DPI，默认开启，已实现 |
 | 打包 | 单个 `WindowsMonitor.exe`；版本号来自根目录 `VERSION`；可选温度辅助进程与第三方 DLL 作为 RCDATA 内嵌，启用时解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<sha256>\`；后续加签名安装包 |
 
@@ -135,13 +135,14 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 
 1. 默认关闭。托盘右键菜单“温度监控”启动 `WindowsMonitor.SensorHost.exe`；主程序已通过 UAC 提升，辅助进程继承管理员令牌。仅当主进程未提升时（例如测试时用 `RunAsInvoker` 兼容层启动）才显示“以管理员身份重启温度监控”，并通过 `ShellExecuteEx` 的 `runas` 重启辅助进程。
 2. 主程序 manifest 为 `requireAdministrator`，由 UAC 确认后以管理员权限运行；不加载 LibreHardwareMonitorLib，也不安装传感器驱动。
-3. 辅助进程是 .NET Framework 4.8 C# 程序，由 Windows 自带的 `csc.exe` 编译；当前没有使用 NativeAOT（本机缺少 .NET SDK / MSVC 链接器）。它引用已放入 `third_party/librehardwaremonitor/` 的 LibreHardwareMonitorLib 0.9.4（MPL-2.0）和 HidSharp 2.1.0（Apache-2.0）。
+3. 辅助进程是 .NET Framework 4.8 C# 程序，由 Windows 自带的 `csc.exe` 编译；当前没有使用 NativeAOT（本机缺少 .NET SDK / MSVC 链接器）。它引用已放入 `third_party/librehardwaremonitor/` 的 LibreHardwareMonitorLib 0.9.6（MPL-2.0）、HidSharp 2.6.4（Apache-2.0）、DiskInfoToolkit 1.1.2、RAMSPDToolkit-NDD 1.4.2、BlackSharp.Core 1.0.7 及所需的 Microsoft 运行时程序集。
 4. 主程序创建每个进程唯一的命名管道 `\\.\pipe\WindowsMonitor.SensorHost.<pid>.<seq>`，使用 overlapped I/O 读取；辅助进程连接后以 UTF-8 文本每秒发送 `begin` / `info elevated` / `temp` / `end` 行。主程序只解析固定字段和数字，不向辅助进程发送命令。
 5. 辅助进程选择 CPU 的 `CPU Package`（回退 `Core Average` / `Core Max`）和 GPU 的 `GPU Core`（回退 `GPU Hot Spot`），不发送几十个核心传感器。
 6. 主程序以管理员权限运行后，辅助进程继承提升的令牌，通常可同时读取 CPU 和 GPU 温度；仍拿不到 CPU 温度时详情弹窗显示“CPU 温度需要管理员权限”，不伪造 CPU 温度。
 7. 管道关闭后辅助进程退出；主程序退出、关闭温度监控或重新启动辅助进程时都会停止旧实例。辅助进程的资源占用单独记录在 README。
 8. 温度读不到时显示状态文本，不使用 WMI ACPI 热区冒充 CPU 核心温度；HWiNFO Shared Memory 和 NVML 直连尚未实现。
-9. 温度辅助进程、LibreHardwareMonitorLib.dll 和 HidSharp.dll 作为 RCDATA 内嵌在 `WindowsMonitor.exe` 中；启用温度时按载荷 SHA-256 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<sha256>\`，已存在文件重新校验，损坏时替换，旧载荷目录尽力清理。发布产物不再散放这三个文件。
+9. 温度辅助进程与 12 个依赖 DLL 作为 RCDATA 内嵌在 `WindowsMonitor.exe` 中；启用温度时按载荷 SHA-256 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<sha256>\`，已存在文件重新校验，损坏时替换，旧载荷目录尽力清理。发布产物不再散放这些文件。
+10. LibreHardwareMonitorLib 0.9.4 的 `Ring0.Open()` 会释放并尝试加载 WinRing0（`WindowsMonitor.SensorHost.sys`），被 Defender 判为 `VulnerableDriver:WinNT/Winring0`。0.9.6 已移除 WinRing0；CPU 温度改用单独安装的 PawnIO 2.2.0 签名驱动。未安装 PawnIO 时 GPU 温度仍可用，CPU 温度显示不可用。
 
 ## 版本与发布（已实现）
 
@@ -178,7 +179,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 ### M4：温度辅助进程（已实现，非 NativeAOT）
 
 - 可选的 SensorHost
-- LibreHardwareMonitorLib 0.9.4（NVML 直连未实现）
+- LibreHardwareMonitorLib 0.9.6（NVML 直连未实现）
 - 管理员权限 UI（`requireAdministrator`）+ 受限制的 IPC
 - 管理员权限下可读取 CPU 温度；辅助进程继承提升的令牌
 - 托盘菜单开关、管理员重启；温度显示在详情弹窗和 tooltip

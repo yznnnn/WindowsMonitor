@@ -230,16 +230,32 @@ if(EXISTS "${WM_SENSORHOST_CSC}")
     "${WM_SENSORHOST_SOURCE_RSP}\n"
   )
   file(MAKE_DIRECTORY "${WM_SENSORHOST_BUILD_DIR}")
-  configure_file(
-    "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/LibreHardwareMonitorLib.dll"
-    "${WM_SENSORHOST_BUILD_DIR}/LibreHardwareMonitorLib.dll"
-    COPYONLY
+  set(WM_LHM_RUNTIME_DIR "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor")
+  # LibreHardwareMonitorLib 0.9.6 (net472/win-x64) plus the minimal dependency
+  # closure used by the CPU/GPU-only helper. Keep this list in sync with
+  # kPayloadSpecs in src/core/temperature_payload.cpp.
+  set(WM_LHM_FILES
+    LibreHardwareMonitorLib.dll
+    HidSharp.dll
+    DiskInfoToolkit.dll
+    RAMSPDToolkit-NDD.dll
+    BlackSharp.Core.dll
+    System.Memory.dll
+    System.Buffers.dll
+    System.Numerics.Vectors.dll
+    System.Runtime.CompilerServices.Unsafe.dll
+    System.Security.AccessControl.dll
+    System.Security.Principal.Windows.dll
+    System.Threading.AccessControl.dll
   )
-  configure_file(
-    "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/HidSharp.dll"
-    "${WM_SENSORHOST_BUILD_DIR}/HidSharp.dll"
-    COPYONLY
-  )
+  set(WM_LHM_SOURCE_PATHS "")
+  set(WM_SENSORHOST_RUNTIME_FILES "${WM_SENSORHOST_EXE}")
+  foreach(_wm_lhm_file IN LISTS WM_LHM_FILES)
+    list(APPEND WM_LHM_SOURCE_PATHS "${WM_LHM_RUNTIME_DIR}/${_wm_lhm_file}")
+    configure_file("${WM_LHM_RUNTIME_DIR}/${_wm_lhm_file}"
+                   "${WM_SENSORHOST_BUILD_DIR}/${_wm_lhm_file}" COPYONLY)
+    list(APPEND WM_SENSORHOST_RUNTIME_FILES "${WM_SENSORHOST_BUILD_DIR}/${_wm_lhm_file}")
+  endforeach()
   add_custom_command(
     OUTPUT "${WM_SENSORHOST_EXE}"
     # csc.exe misparses forward-slash source paths, and the Makefile
@@ -249,8 +265,7 @@ if(EXISTS "${WM_SENSORHOST_CSC}")
     WORKING_DIRECTORY "${WM_SENSORHOST_BUILD_DIR}"
     DEPENDS
       "${CMAKE_SOURCE_DIR}/sensorhost/SensorHost.cs"
-      "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/LibreHardwareMonitorLib.dll"
-      "${CMAKE_SOURCE_DIR}/third_party/librehardwaremonitor/HidSharp.dll"
+      ${WM_LHM_SOURCE_PATHS}
       "${WM_SENSORHOST_RSP}"
     COMMENT "Compiling WindowsMonitor.SensorHost"
     VERBATIM
@@ -264,18 +279,21 @@ if(EXISTS "${WM_SENSORHOST_CSC}")
     add_dependencies(wm_tests sensorhost)
   endif()
 
-  # The release artifact is one executable: the temperature helper and its two
+  # The release artifact is one executable: the temperature helper and its
   # managed dependencies are embedded as RCDATA and extracted only on demand.
-  file(TO_CMAKE_PATH "${WM_SENSORHOST_EXE}" WM_SENSORHOST_PAYLOAD_RC)
-  file(TO_CMAKE_PATH "${WM_SENSORHOST_BUILD_DIR}/LibreHardwareMonitorLib.dll"
-       WM_LHM_PAYLOAD_RC)
-  file(TO_CMAKE_PATH "${WM_SENSORHOST_BUILD_DIR}/HidSharp.dll" WM_HIDSHARP_PAYLOAD_RC)
+  set(WM_PAYLOAD_RC_LINES "")
+  set(_wm_payload_resource_id 301)
+  foreach(_wm_runtime_file IN LISTS WM_SENSORHOST_RUNTIME_FILES)
+    file(TO_CMAKE_PATH "${_wm_runtime_file}" _wm_runtime_file_cmake)
+    string(APPEND WM_PAYLOAD_RC_LINES
+           "${_wm_payload_resource_id} RCDATA \"${_wm_runtime_file_cmake}\"\n")
+    math(EXPR _wm_payload_resource_id "${_wm_payload_resource_id}+1")
+  endforeach()
   configure_file("${CMAKE_SOURCE_DIR}/cmake/temperature_payload.rc.in"
                  "${WM_GENERATED_DIR}/temperature_payload.rc" @ONLY)
   set(WM_PAYLOAD_RESOURCE "${WM_GENERATED_DIR}/temperature_payload.rc")
   set_property(SOURCE "${WM_PAYLOAD_RESOURCE}" APPEND PROPERTY
-               OBJECT_DEPENDS
-               "${WM_SENSORHOST_EXE};${WM_SENSORHOST_BUILD_DIR}/LibreHardwareMonitorLib.dll;${WM_SENSORHOST_BUILD_DIR}/HidSharp.dll")
+               OBJECT_DEPENDS ${WM_SENSORHOST_RUNTIME_FILES})
   target_sources(WindowsMonitor PRIVATE "${WM_PAYLOAD_RESOURCE}")
   if(TARGET wm_temp_probe)
     target_sources(wm_temp_probe PRIVATE "${WM_PAYLOAD_RESOURCE}")

@@ -6,11 +6,14 @@
 
 ### 变更
 
-- 重构工程结构：源码按 `core / platform / ui / app` 分层，并拆成 `wm_core`、`wm_platform`、`wm_ui` 三个可验证单向依赖的 CMake 目标；`src/sensorhost/`、`data/calibration/`、`tools/diagnostics/`、`tools/calibration/` 各自归位。
+- 重构工程结构：源码按 `core / platform / ui / app` 分层，并拆成 `wm_model`、`wm_collectors`、`wm_platform`、`wm_ui` 等单向依赖的 CMake 目标；`src/sensorhost/`、`data/calibration/`、`tools/diagnostics/`、`tools/calibration/` 各自归位。
 - 构建树统一到 `out/`：新增 `CMakePresets.json`（`vs2022`、`ninja-release`），发布脚本使用 `out/release`；移除旧的 `build*` 生成目录。
 - 复用改进：字节/速率/数值格式化和值/单位拆分集中到 `core/format.*`，内存占用率、温度状态、主网卡与任务栏 GPU 选择集中到 `core/view_model.*`；纯设置数据类型与注册表持久化分离，mini bar 复用现有圆角矩形绘制。
 - 架构收口：设置改由 App 单一持有，主题/任务栏模式改用有类型枚举并统一保存；迷你条位置通过窗口消息回传，视图不再读写注册表。后台硬件清单改为 App 持有的 `HardwareInventory`，绘制只读取已发布的只读结果，不在 UI 线程查询 WMI；worker 与对象共享状态，退出时不等待可能卡住的 WMI；托盘温度文案也复用了统一的温度与 GPU 选择规则。新增 `wm_layering` 测试，自动检查反向 include、platform 对 core 的依赖范围及 UI 对注册表实现的引用。
 - 继续收口采样策略：把弹窗/迷你条/任务栏模式到 GPU 详情和网速采集开关的组合从 App 提取为 `core/sampling_policy.*` 纯函数，并增加组合矩阵单测，降低后续界面调整误开或漏开昂贵采集器的风险。
+- 模型与系统采集分层：`wm_core` 拆为不链接 PDH/DXGI/WMI/IP Helper 的 `wm_model` 和 `wm_collectors`；硬件值类型移到 `core/hardware_types.h`，UI 只链接 `wm_model`，新增 `wm_model_tests` 单独验证模型层。格式化、历史 QPC 和温度类别匹配去除直接的 Win32 调用。
+- 设置和提示文本收口：注册表值、UI 设置命令统一经 `core/settings_update.*` 校验，UI 动作映射移出 App；App 只执行保存、刷新、采样副作用。托盘 tooltip 构造移入 `core/tray_tooltip.*` 并补充格式/温度/暂停测试。
+- Flyout 模块化：窗口/输入/滚动逻辑留在 `flyout.cpp`；字体、渲染上下文、公共卡片和主页面移到 `flyout_render.cpp`；CPU、内存、GPU、网络、自身与设置页面绘制移到 `flyout_pages.cpp`。
 
 ### 修复
 

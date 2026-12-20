@@ -27,13 +27,14 @@
 
 源码按职责分层，并由独立的 CMake 目标约束依赖方向：
 
-- `wm_core`：采样、指标计算、历史、硬件信息、温度 IPC/载荷、值格式化（`format.*`）和可测试的展示派生逻辑（`view_model.*`）。不引用 `platform`、`ui` 或 `app`。
-- `wm_platform`：HKCU 设置读写、任务计划开机启动、DPI/路径/全屏等 Win32 辅助。只向下依赖纯数据类型 `core/app_settings.h`。
-- `wm_ui`：主面板、托盘、迷你条、任务栏监控条、绘制、字体和主题。链接 `wm_core` 与 `wm_platform`，不依赖进程生命周期代码。
-- `WindowsMonitor`：只有 `src/app/` 中的入口和 `App` 生命周期编排，链接上述库并附带版本/UI 资源。
-- `wm_tests`：只链接 `wm_core`；`tools/` 中的探针和校准工具也只依赖 `wm_core`（校准工具另需 D3D 库）。
+- `wm_model`：不依赖 Win32 采集器的模型层：指标计算、时间戳历史、值格式化、温度/主网卡/任务栏 GPU 选择、设置校验、采样计划和托盘 tooltip 文本。
+- `wm_collectors`：采样器、PDH/DXGI GPU 详情、WMI 硬件清单、IP Helper 网速/IP、温度管道与载荷。依赖 `wm_model`，对外封装系统库依赖。
+- `wm_platform`：HKCU 设置读写、任务计划开机启动、DPI/路径/全屏和 QPC 频率等 Win32 辅助。只依赖模型的设置类型与校验入口。
+- `wm_ui`：主面板、托盘、迷你条、任务栏监控条、绘制、字体和主题。只链接 `wm_model` 与 `wm_platform`，不依赖系统采集器或进程生命周期代码。Flyout 的窗口/输入状态在 `flyout.cpp`，页面绘制在 `flyout_pages.cpp`，公共渲染上下文与主页面在 `flyout_render.cpp`。
+- `WindowsMonitor`：只有 `src/app/` 中的入口和 `App` 生命周期编排，组合上述库并附带版本/UI 资源。
+- `wm_model_tests` 只链接 `wm_model`；`wm_tests` 链接 `wm_collectors` 与 `wm_model`，覆盖完整链路；`tools/` 中的探针和校准工具通过 `wm_collectors` 使用采集器（校准工具另需 D3D 库）。
 
-依赖方向固定为 `app → ui → platform/core`、`ui → platform + core`，不允许反向 include。纯配置结构（`UiSettings`、`MiniBarSettings`，主题和任务栏模式使用有类型的枚举）在 `core/app_settings.h`，注册表实现留在 `platform/settings.*`。设置由 App 单一持有并一次保存整个 `UiSettings`；视图只接收只读设置，迷你条拖动后通过 `ui::kMiniBarMovedMessage` 回传位置，不直接读写注册表。界面复用的字节/速率/数值格式化和值/单位拆分在 `core/format.*`，内存占用率、温度状态、主网卡、任务栏合计网速及任务栏 GPU 选择在 `core/view_model.*`，避免不同视图各写一套判断。后台硬件清单 `HardwareInventory` 由 App 创建并持有，App 通过非阻塞的 `TryGet()` 将已发布结果作为只读输入传给视图，绘制路径不访问清单服务；结果晚于首帧时，App 用短暂的 `WM_TIMER` 轮询后主动刷新一次，暂停刷新时也能补上 CPU 型号、设备型号和温度上限。头文件只暴露实际依赖的类型；CMake 目录模块见 `cmake/`。
+依赖方向固定为 `app → ui → model/platform`、`app → collectors → model`，不允许反向 include，也不允许 UI 直接链接系统采集器。纯配置结构（`UiSettings`、`MiniBarSettings`，主题和任务栏模式使用有类型的枚举）在 `core/app_settings.h`，注册表实现留在 `platform/settings.*`。Registry 值和 UI 动作都经 `core/settings_update.*` 的唯一校验入口，UI 动作到设置字段的映射在 `ui/ui_actions.h`；App 只处理校验通过后的保存、刷新和采样副作用。设置由 App 单一持有并一次保存整个 `UiSettings`；视图只接收只读设置，迷你条拖动后通过 `ui::kMiniBarMovedMessage` 回传位置，不直接读写注册表。界面复用的字节/速率/数值格式化和值/单位拆分在 `core/format.*`，内存占用率、温度状态、主网卡、任务栏合计网速及任务栏 GPU 选择在 `core/view_model.*`，避免不同视图各写一套判断。后台硬件清单 `HardwareInventory` 由 App 创建并持有，App 通过非阻塞的 `TryGet()` 将已发布结果作为只读输入传给视图，绘制路径不访问清单服务；结果晚于首帧时，App 用短暂的 `WM_TIMER` 轮询后主动刷新一次，暂停刷新时也能补上 CPU 型号、设备型号和温度上限。头文件只暴露实际依赖的类型；CMake 目录模块见 `cmake/`。
 
 ## 进程与线程
 

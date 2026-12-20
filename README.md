@@ -59,9 +59,9 @@ ctest --preset ninja-release
 |---|---|
 | `out\build\ninja-release\bin\WindowsMonitor.exe` | 主程序（内嵌温度辅助进程载荷与 UI 字体子集，约 6.0 MB） |
 | `out\build\ninja-release\bin\wm_probe.exe`、`out\build\ninja-release\bin\wm_temp_probe.exe` | 诊断工具 |
-| `out\build\ninja-release\bin\wm_tests.exe` | 单元测试 |
+| `out\build\ninja-release\bin\wm_model_tests.exe`、`wm_tests.exe` | 模型层单元测试；含采集器/温度载荷的完整单元测试 |
 | `out\build\ninja-release\bin\wm_calibrate.exe` | 数据校准工具（受控负载 + JSONL 记录） |
-| `out\build\ninja-release\lib\libwm_core.a`、`libwm_platform.a`、`libwm_ui.a` | 静态库（中间产物） |
+| `out\build\ninja-release\lib\libwm_model.a`、`libwm_collectors.a`、`libwm_platform.a`、`libwm_ui.a` | 静态库（中间产物） |
 
 构建输出不再包含散放的 `WindowsMonitor.SensorHost.exe` 和依赖 DLL：辅助进程加 12 个 DLL 作为 RCDATA 资源内嵌在 `WindowsMonitor.exe`（以及 `wm_temp_probe.exe`）中；编译后的辅助进程和 DLL 中间文件在 `out\build\ninja-release\sensorhost`。构建中间文件仍在各构建树内。MSVC 多配置生成器同样把可执行文件放到 `out\build\vs2022\bin`。
 
@@ -162,7 +162,7 @@ resources/            字体、图标与 manifest 资源
 docs/                 架构设计、数据校准报告、版本与发布流程
 ```
 
-模块依赖是单向的：`app → ui → platform/core`，`ui → platform + core`；`core` 不引用 `platform`、`ui` 或 `app`，也不链接界面库。`tests` 只链接 `wm_core`。纯数据类型放在 `core/app_settings.h`，注册表读写在 `platform/settings.h`；跨界面复用的字节/速率/数值格式化和 `MemoryUsagePercent`、网速与温度选择规则各只有一份实现。App 持有设置和后台硬件清单，视图只接收只读状态并通过窗口消息回传用户意图，不在绘制路径读写注册表或查询 WMI。详见 [docs/design.md](docs/design.md)。
+模块依赖是单向的：`app` 组合 `wm_ui`、`wm_platform`、`wm_collectors` 与 `wm_model`；`wm_ui` 只链接 `wm_model` 和 `wm_platform`，不依赖系统采集器；`wm_collectors` 封装 PDH、DXGI、WMI、IP Helper、温度 IPC 与载荷并依赖 `wm_model`。`wm_model` 不引用或链接 Win32 采集实现，承载指标、历史、格式化、温度/网络/GPU 选择、设置校验、采样计划和托盘文案；纯数据类型放在 `core/app_settings.h`，注册表读写在 `platform/settings.h`。`wm_model_tests` 只链接模型层，`wm_tests` 再覆盖采集器与温度载荷。App 持有设置和后台硬件清单，视图只接收只读状态并通过窗口消息回传用户意图，不在绘制路径读写注册表或查询 WMI。详见 [docs/design.md](docs/design.md)。
 
 ## 设计说明
 

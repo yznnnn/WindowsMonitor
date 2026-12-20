@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
+## [0.3.3] - 2026-12-20
+
+### 修复
+
+- 修复内嵌图标走样：`ui_paint.cpp` 不再用近似的几何图形拼图标，改为直接重放设计交付的 24×24 SVG 原始路径（1.85 描边、圆角端点/连接）。CPU 芯片、内存条、GPU 卡、温度计、Wi‑Fi、齿轮、暂停、返回等图标恢复为定稿形状；原始 SVG 归档在 `resources/icons/svg/`。
+
 ## [0.3.2] - 2026-12-20
 
 ### 修复

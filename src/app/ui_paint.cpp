@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <cwctype>
 #include <initializer_list>
 #include <map>
 #include <mutex>
@@ -88,22 +90,6 @@ float Clamp01(double value) {
     return static_cast<float>(std::clamp(value, 0.0, 1.0));
 }
 
-void AddPolyline(GraphicsPath& path, std::initializer_list<PointF> points) {
-    bool first = true;
-    PointF last{};
-    for (const PointF& point : points) {
-        if (first) {
-            path.StartFigure();
-            path.AddLine(point, point);
-            last = point;
-            first = false;
-        } else {
-            path.AddLine(last, point);
-            last = point;
-        }
-    }
-}
-
 void BuildCurvedStroke(GraphicsPath& path, const std::vector<PointF>& points) {
     if (points.empty()) {
         return;
@@ -174,177 +160,262 @@ void DrawRoundedOutline(Graphics& graphics, float x, float y, float width, float
     graphics.DrawPath(&pen, &path);
 }
 
-void DrawIcon(Graphics& graphics, Icon icon, float centerX, float centerY, float size,
-              const Color& color, float stroke) {
-    const float u = size / 24.0f;
-    const float x0 = centerX - size / 2.0f;
-    const float y0 = centerY - size / 2.0f;
-    auto X = [x0, u](float value) { return x0 + value * u; };
-    auto Y = [y0, u](float value) { return y0 + value * u; };
-
-    GraphicsPath path;
-    int fillDot = 0;
+const wchar_t* SvgIconPath(Icon icon) {
     switch (icon) {
-        case Icon::Cpu: {
-            AddRoundedRectangle(path, X(5), Y(5), 14 * u, 14 * u, 2.2f * u);
-            AddRoundedRectangle(path, X(9), Y(9), 6 * u, 6 * u, 0.8f * u);
-            for (const float v : {8.0f, 12.0f, 16.0f}) {
-                path.AddLine(X(v), Y(2), X(v), Y(5));
-                path.AddLine(X(v), Y(19), X(v), Y(22));
-                path.AddLine(X(2), Y(v), X(5), Y(v));
-                path.AddLine(X(19), Y(v), X(22), Y(v));
-            }
-            break;
-        }
-        case Icon::Ram: {
-            AddRoundedRectangle(path, X(2.5f), Y(5.5f), 19 * u, 10 * u, 1.5f * u);
-            for (const float v : {5.5f, 9.0f, 15.0f, 18.5f}) {
-                path.AddLine(X(v), Y(15.5f), X(v), Y(19));
-            }
-            for (const float v : {7.0f, 11.0f, 15.0f, 19.0f}) {
-                path.AddLine(X(v), Y(8.5f), X(v), Y(12.5f));
-            }
-            break;
-        }
-        case Icon::Gpu: {
-            AddRoundedRectangle(path, X(2.5f), Y(5), 19 * u, 12 * u, 2.2f * u);
-            path.AddEllipse(X(6), Y(8.5f), 5.5f * u, 5.5f * u);
-            path.AddEllipse(X(12.5f), Y(8.5f), 5.5f * u, 5.5f * u);
-            path.AddLine(X(1.5f), Y(4), X(1.5f), Y(20));
-            path.AddLine(X(6), Y(17), X(6), Y(20.5f));
-            path.AddLine(X(6), Y(20.5f), X(15), Y(20.5f));
-            path.AddLine(X(15), Y(20.5f), X(15), Y(17));
-            break;
-        }
-        case Icon::Wifi: {
-            auto addArc = [&](float radius, float arcCenterY, float start, float sweep) {
-                path.StartFigure();
-                path.AddArc(RectF(X(12 - radius), Y(arcCenterY - radius), 2 * radius * u,
-                                  2 * radius * u),
-                            start, sweep);
-            };
-            addArc(16.1f, 20.5f, 229.3f, 81.4f);
-            addArc(10.5f, 19.9f, 228.8f, 82.4f);
-            addArc(5.0f, 19.45f, 228.7f, 82.6f);
-            fillDot = 2;
-            break;
-        }
-        case Icon::Temp: {
-            path.AddLine(X(12), Y(6.2f), X(12), Y(16.0f));
-            path.AddEllipse(X(8.1f), Y(13.3f), 7.8f * u, 7.8f * u);
-            fillDot = 1;
-            break;
-        }
-        case Icon::Up: {
-            path.AddLine(X(12), Y(21), X(12), Y(3));
-            path.AddLine(X(5), Y(10), X(12), Y(3));
-            path.AddLine(X(12), Y(3), X(19), Y(10));
-            break;
-        }
-        case Icon::Down: {
-            path.AddLine(X(12), Y(3), X(12), Y(21));
-            path.AddLine(X(5), Y(14), X(12), Y(21));
-            path.AddLine(X(12), Y(21), X(19), Y(14));
-            break;
-        }
-        case Icon::ArrowRight: {
-            path.AddLine(X(9), Y(5), X(16), Y(12));
-            path.AddLine(X(16), Y(12), X(9), Y(19));
-            break;
-        }
-        case Icon::Back: {
-            path.AddLine(X(21), Y(12), X(3), Y(12));
-            path.AddLine(X(11), Y(4), X(3), Y(12));
-            path.AddLine(X(3), Y(12), X(11), Y(20));
-            break;
-        }
-        case Icon::ArrowUpChevron: {
-            path.AddLine(X(5), Y(15), X(12), Y(8));
-            path.AddLine(X(12), Y(8), X(19), Y(15));
-            break;
-        }
-        case Icon::Pulse: {
-            path.AddLine(X(1), Y(12), X(6), Y(12));
-            path.AddLine(X(6), Y(12), X(9), Y(3));
-            path.AddLine(X(9), Y(3), X(14.5f), Y(21));
-            path.AddLine(X(14.5f), Y(21), X(17.5f), Y(12));
-            path.AddLine(X(17.5f), Y(12), X(23), Y(12));
-            break;
-        }
-        case Icon::Pause: {
-            path.AddLine(X(8), Y(5), X(8), Y(19));
-            path.AddLine(X(16), Y(5), X(16), Y(19));
-            break;
-        }
-        case Icon::Play: {
-            path.AddLine(X(6), Y(4), X(6), Y(20));
-            path.AddLine(X(6), Y(20), X(19), Y(12));
-            path.AddLine(X(19), Y(12), X(6), Y(4));
-            break;
-        }
-        case Icon::Clock: {
-            path.AddEllipse(X(2.5f), Y(2.5f), 19 * u, 19 * u);
-            path.AddLine(X(12), Y(6.5f), X(12), Y(12));
-            path.AddLine(X(12), Y(12), X(15.5f), Y(14));
-            break;
-        }
-        case Icon::Settings: {
-            path.AddEllipse(X(8.55f), Y(8.55f), 6.9f * u, 6.9f * u);
-            for (int i = 0; i < 8; ++i) {
-                const float angle = static_cast<float>(i) * 2.0f * kPi / 8.0f;
-                const float inner = 6.2f;
-                const float outer = 9.4f;
-                path.AddLine(X(12.0f + std::sin(angle) * inner),
-                             Y(12.0f - std::cos(angle) * inner),
-                             X(12.0f + std::sin(angle) * outer),
-                             Y(12.0f - std::cos(angle) * outer));
-            }
-            break;
-        }
-        case Icon::Close: {
-            path.AddLine(X(5), Y(5), X(19), Y(19));
-            path.AddLine(X(19), Y(5), X(5), Y(19));
-            break;
-        }
-        case Icon::Check: {
-            path.AddLine(X(4), Y(12), X(9), Y(17));
-            path.AddLine(X(9), Y(17), X(20), Y(6));
-            break;
-        }
-        case Icon::Layers: {
-            AddPolyline(path, {PointF(X(12), Y(3.5f)), PointF(X(21), Y(8)),
-                               PointF(X(12), Y(12.5f)), PointF(X(3), Y(8)),
-                               PointF(X(12), Y(3.5f))});
-            path.StartFigure();
-            AddPolyline(path, {PointF(X(3.5f), Y(12.5f)), PointF(X(12), Y(16.5f)),
-                               PointF(X(20.5f), Y(12.5f))});
-            path.StartFigure();
-            AddPolyline(path, {PointF(X(3.5f), Y(16.5f)), PointF(X(12), Y(20.5f)),
-                               PointF(X(20.5f), Y(16.5f))});
-            break;
-        }
-        case Icon::BrokenLink: {
-            path.StartFigure();
-            path.AddArc(X(3.0f), Y(7.5f), 8 * u, 9 * u, 110.0f, 170.0f);
-            path.StartFigure();
-            path.AddArc(X(13.0f), Y(7.5f), 8 * u, 9 * u, 290.0f, 170.0f);
-            path.AddLine(X(4), Y(4), X(20), Y(20));
-            break;
+        case Icon::Cpu:
+            return L"M7 5h10q2 0 2 2v10q0 2-2 2H7q-2 0-2-2V7q0-2 2-2ZM9 9h6v6H9ZM8 2v3m4-3v3m4-3v3M8 19v3m4-3v3m4-3v3M2 8h3m-3 4h3m-3 4h3m14-8h3m-3 4h3m-3 4h3";
+        case Icon::Ram:
+            return L"M3 5.5h18q1 0 1 1v10H2v-10q0-1 1-1ZM5 16.5v3m3.5-3v3m7-3v3m3.5-3v3M6 9v4m4-4v4m4-4v4m4-4v4";
+        case Icon::Gpu:
+            return L"M1.5 4v14m0-12h19q1 0 1 1v9q0 1-1 1h-19M6 17v2.5h9V17M9.8 11.5a2.55 2.55 0 1 1-5.1 0 2.55 2.55 0 1 1 5.1 0ZM18.4 11.5a2.55 2.55 0 1 1-5.1 0 2.55 2.55 0 1 1 5.1 0Z";
+        case Icon::Wifi:
+            return L"M1.5 8.3a16.1 16.1 0 0 1 21 0M5.1 12a10.5 10.5 0 0 1 13.8 0m-10.2 3.7a5 5 0 0 1 6.6 0M12 19.3v.3";
+        case Icon::Temp:
+            return L"M9 13.2V5a3 3 0 0 1 6 0v8.2a5 5 0 1 1-6 0ZM12 8.5v9m-1 0a1 1 0 1 0 2 0 1 1 0 1 0-2 0";
+        case Icon::Up:
+            return L"M12 21V3m-7 7 7-7 7 7";
+        case Icon::Down:
+            return L"M12 3v18m-7-7 7 7 7-7";
+        case Icon::ArrowRight:
+            return L"m9 5 7 7-7 7";
+        case Icon::Back:
+            return L"M21 12H3m8-8-8 8 8 8";
+        case Icon::ArrowUpChevron:
+            return L"m5 15 7-7 7 7";
+        case Icon::Pulse:
+            return L"M1 12h5l3-9 5.5 18 3-9H23";
+        case Icon::Pause:
+            return L"M8 5v14m8-14v14";
+        case Icon::Play:
+            return L"M6 4v16l13-8Z";
+        case Icon::Clock:
+            return L"M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0ZM12 6.5V12l3.5 2";
+        case Icon::Settings:
+            return L"M10 2h4l.75 2.55 2 .96 2.45-.73 2 3.44-1.85 1.86v3.84l1.85 1.86-2 3.44-2.45-.73-2 .96L14 22h-4l-.75-2.55-2-.96-2.45.73-2-3.44 1.85-1.86v-3.84L2.8 8.22l2-3.44 2.45.73 2-.96ZM15.45 12a3.45 3.45 0 1 1-6.9 0 3.45 3.45 0 1 1 6.9 0";
+        case Icon::Close:
+            return L"M5 5l14 14m0-14L5 19";
+        case Icon::Check:
+            return L"M4 12l5 5L20 6";
+        default:
+            return nullptr;
+    }
+}
+
+struct SvgPathScanner {
+    const wchar_t* p = nullptr;
+
+    void SkipSeparators() {
+        while (*p == L' ' || *p == L'\t' || *p == L'\r' || *p == L'\n' || *p == L',') {
+            ++p;
         }
     }
 
-    Gdiplus::Pen pen(color, std::max(1.0f, stroke * u));
+    bool ReadNumber(float& value) {
+        SkipSeparators();
+        const wchar_t ch = *p;
+        if (!(ch == L'+' || ch == L'-' || ch == L'.' ||
+              std::iswdigit(static_cast<wint_t>(ch)) != 0)) {
+            return false;
+        }
+        wchar_t* end = nullptr;
+        const double parsed = wcstod(p, &end);
+        if (end == p) {
+            return false;
+        }
+        value = static_cast<float>(parsed);
+        p = end;
+        return true;
+    }
+};
+
+void AppendSvgArc(GraphicsPath& path, const PointF& from, float rxValue, float ryValue,
+                  float rotationDegrees, bool largeArc, bool sweep, const PointF& to) {
+    constexpr double kPiValue = 3.14159265358979323846;
+    if (from.X == to.X && from.Y == to.Y) {
+        return;
+    }
+    double rx = std::fabs(static_cast<double>(rxValue));
+    double ry = std::fabs(static_cast<double>(ryValue));
+    if (rx < 1e-9 || ry < 1e-9) {
+        path.AddLine(from, to);
+        return;
+    }
+    const double phi = static_cast<double>(rotationDegrees) * kPiValue / 180.0;
+    const double cphi = std::cos(phi);
+    const double sphi = std::sin(phi);
+    const double dx = (static_cast<double>(from.X) - to.X) * 0.5;
+    const double dy = (static_cast<double>(from.Y) - to.Y) * 0.5;
+    const double xp = cphi * dx + sphi * dy;
+    const double yp = -sphi * dx + cphi * dy;
+    const double lambda = xp * xp / (rx * rx) + yp * yp / (ry * ry);
+    if (lambda > 1.0) {
+        const double scale = std::sqrt(lambda);
+        rx *= scale;
+        ry *= scale;
+    }
+    const double rx2 = rx * rx;
+    const double ry2 = ry * ry;
+    const double numerator = rx2 * ry2 - rx2 * yp * yp - ry2 * xp * xp;
+    const double denominator = rx2 * yp * yp + ry2 * xp * xp;
+    double coefficient = denominator > 0.0 ? std::sqrt(std::max(0.0, numerator / denominator)) : 0.0;
+    if (largeArc == sweep) {
+        coefficient = -coefficient;
+    }
+    const double cxp = coefficient * rx * yp / ry;
+    const double cyp = -coefficient * ry * xp / rx;
+    const double cx = cphi * cxp - sphi * cyp + (static_cast<double>(from.X) + to.X) * 0.5;
+    const double cy = sphi * cxp + cphi * cyp + (static_cast<double>(from.Y) + to.Y) * 0.5;
+    const double theta1 = std::atan2((yp - cyp) / ry, (xp - cxp) / rx);
+    const double theta2 = std::atan2((-yp - cyp) / ry, (-xp - cxp) / rx);
+    double delta = theta2 - theta1;
+    if (sweep && delta < 0.0) {
+        delta += 2.0 * kPiValue;
+    } else if (!sweep && delta > 0.0) {
+        delta -= 2.0 * kPiValue;
+    }
+    const int steps = std::max(4, static_cast<int>(std::ceil(std::fabs(delta) / (kPiValue / 36.0))));
+    PointF previous = from;
+    for (int i = 1; i <= steps; ++i) {
+        const double t = theta1 + delta * static_cast<double>(i) / steps;
+        const double px = cx + cphi * rx * std::cos(t) - sphi * ry * std::sin(t);
+        const double py = cy + sphi * rx * std::cos(t) + cphi * ry * std::sin(t);
+        const PointF point(static_cast<float>(px), static_cast<float>(py));
+        path.AddLine(previous, point);
+        previous = point;
+    }
+}
+
+void BuildSvgIconPath(GraphicsPath& path, const wchar_t* data) {
+    SvgPathScanner scanner{data};
+    wchar_t command = 0;
+    PointF current{};
+    PointF subpath{};
+    for (;;) {
+        scanner.SkipSeparators();
+        if (*scanner.p == L'\0') {
+            break;
+        }
+        if (std::iswalpha(static_cast<wint_t>(*scanner.p)) != 0) {
+            command = *scanner.p++;
+        } else if (command == 0) {
+            break;
+        }
+        const wchar_t lower = static_cast<wchar_t>(std::towlower(static_cast<wint_t>(command)));
+        const bool relative = command >= L'a' && command <= L'z';
+        if (lower == L'z') {
+            path.CloseFigure();
+            current = subpath;
+            command = 0;
+            continue;
+        }
+        if (lower == L'm') {
+            float x = 0.0f;
+            float y = 0.0f;
+            if (!scanner.ReadNumber(x) || !scanner.ReadNumber(y)) {
+                break;
+            }
+            const PointF next = relative ? PointF(current.X + x, current.Y + y) : PointF(x, y);
+            path.StartFigure();
+            path.AddLine(next, next);
+            current = next;
+            subpath = next;
+            command = relative ? L'l' : L'L';
+        } else if (lower == L'l') {
+            float x = 0.0f;
+            float y = 0.0f;
+            if (!scanner.ReadNumber(x) || !scanner.ReadNumber(y)) {
+                break;
+            }
+            const PointF next = relative ? PointF(current.X + x, current.Y + y) : PointF(x, y);
+            path.AddLine(current, next);
+            current = next;
+        } else if (lower == L'h') {
+            float x = 0.0f;
+            if (!scanner.ReadNumber(x)) {
+                break;
+            }
+            const PointF next(relative ? current.X + x : x, current.Y);
+            path.AddLine(current, next);
+            current = next;
+        } else if (lower == L'v') {
+            float y = 0.0f;
+            if (!scanner.ReadNumber(y)) {
+                break;
+            }
+            const PointF next(current.X, relative ? current.Y + y : y);
+            path.AddLine(current, next);
+            current = next;
+        } else if (lower == L'q') {
+            float x1 = 0.0f;
+            float y1 = 0.0f;
+            float x2 = 0.0f;
+            float y2 = 0.0f;
+            if (!scanner.ReadNumber(x1) || !scanner.ReadNumber(y1) ||
+                !scanner.ReadNumber(x2) || !scanner.ReadNumber(y2)) {
+                break;
+            }
+            const PointF control1 = relative ? PointF(current.X + x1, current.Y + y1) : PointF(x1, y1);
+            const PointF control2 = relative ? PointF(current.X + x2, current.Y + y2) : PointF(x2, y2);
+            path.AddBezier(current, control1, control2, control2);
+            current = control2;
+        } else if (lower == L'a') {
+            float rx = 0.0f;
+            float ry = 0.0f;
+            float rotation = 0.0f;
+            float largeArc = 0.0f;
+            float sweep = 0.0f;
+            float x = 0.0f;
+            float y = 0.0f;
+            if (!scanner.ReadNumber(rx) || !scanner.ReadNumber(ry) ||
+                !scanner.ReadNumber(rotation) || !scanner.ReadNumber(largeArc) ||
+                !scanner.ReadNumber(sweep) || !scanner.ReadNumber(x) ||
+                !scanner.ReadNumber(y)) {
+                break;
+            }
+            const PointF next = relative ? PointF(current.X + x, current.Y + y) : PointF(x, y);
+            AppendSvgArc(path, current, rx, ry, rotation, largeArc != 0.0f, sweep != 0.0f, next);
+            current = next;
+        } else {
+            break;
+        }
+    }
+}
+
+void DrawIcon(Graphics& graphics, Icon icon, float centerX, float centerY, float size,
+              const Color& color, float stroke) {
+    const float u = size / 24.0f;
+    GraphicsPath path;
+    if (const wchar_t* data = SvgIconPath(icon)) {
+        BuildSvgIconPath(path, data);
+    } else if (icon == Icon::BrokenLink) {
+        path.StartFigure();
+        path.AddArc(3.0f, 7.5f, 8.0f, 9.0f, 110.0f, 170.0f);
+        path.StartFigure();
+        path.AddArc(13.0f, 7.5f, 8.0f, 9.0f, 290.0f, 170.0f);
+        path.StartFigure();
+        path.AddLine(PointF(4.0f, 4.0f), PointF(20.0f, 20.0f));
+    } else {
+        path.StartFigure();
+        path.AddLine(12.0f, 3.5f, 21.0f, 8.0f);
+        path.AddLine(21.0f, 8.0f, 12.0f, 12.5f);
+        path.AddLine(12.0f, 12.5f, 3.0f, 8.0f);
+        path.AddLine(3.0f, 8.0f, 12.0f, 3.5f);
+        path.StartFigure();
+        path.AddLine(3.5f, 12.5f, 12.0f, 16.5f);
+        path.AddLine(12.0f, 16.5f, 20.5f, 12.5f);
+        path.StartFigure();
+        path.AddLine(3.5f, 16.5f, 12.0f, 20.5f);
+        path.AddLine(12.0f, 20.5f, 20.5f, 16.5f);
+    }
+    const Gdiplus::GraphicsState state = graphics.Save();
+    graphics.TranslateTransform(centerX - size / 2.0f, centerY - size / 2.0f);
+    graphics.ScaleTransform(u, u);
+    Gdiplus::Pen pen(color, std::max(0.6f, stroke));
     pen.SetStartCap(Gdiplus::LineCapRound);
     pen.SetEndCap(Gdiplus::LineCapRound);
     pen.SetLineJoin(Gdiplus::LineJoinRound);
     graphics.DrawPath(&pen, &path);
-
-    Gdiplus::SolidBrush dot(color);
-    if (fillDot == 1) {
-        graphics.FillEllipse(&dot, X(10.5f), Y(16.1f), 3.0f * u, 3.0f * u);
-    } else if (fillDot == 2) {
-        graphics.FillEllipse(&dot, X(10.9f), Y(18.2f), 2.2f * u, 2.2f * u);
-    }
+    graphics.Restore(state);
 }
 
 void DrawLogo(Graphics& graphics, float x, float y, float size) {

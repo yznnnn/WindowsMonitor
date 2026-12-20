@@ -1,14 +1,18 @@
-/build/
-/build-release/
-/build-calib/
-/build-calib-make/
-/dist/
+# CMake build trees and generated output
+/build*/
 /out/
+/dist/
+/Testing/
+
+# IDE state
 /.vs/
 /.vscode/
 *.user
 *.suo
+
+# Compiler/linker artefacts (normally already under out/)
 *.pdb
 *.ilk
 *.log
+
 CMakeUserPresets.json

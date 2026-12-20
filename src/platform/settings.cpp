@@ -1,4 +1,4 @@
-#include "app/settings.h"
+#include "platform/settings.h"
 
 #include <windows.h>
 
@@ -117,11 +117,13 @@ UiSettings LoadUiSettings() {
         return settings;
     }
     DWORD value = 0;
-    if (ReadDword(key, L"ThemePreference", value) && value <= 2) {
-        settings.themePreference = static_cast<int>(value);
+    if (ReadDword(key, L"ThemePreference", value) &&
+        value <= static_cast<DWORD>(ThemePreference::Dark)) {
+        settings.themePreference = static_cast<ThemePreference>(value);
     }
-    if (ReadDword(key, L"TaskbarMode", value) && value <= 2) {
-        settings.taskbarMode = static_cast<int>(value);
+    if (ReadDword(key, L"TaskbarMode", value) &&
+        value <= static_cast<DWORD>(TaskbarMode::HardwareOnly)) {
+        settings.taskbarMode = static_cast<TaskbarMode>(value);
     }
     if (ReadDword(key, L"TaskbarGpu", value) && value <= 64) {
         settings.taskbarGpu = static_cast<int>(std::min<DWORD>(value, 64));
@@ -136,22 +138,20 @@ UiSettings LoadUiSettings() {
     return settings;
 }
 
-void SaveUiSettingValue(const wchar_t* name, int value) {
+void SaveUiSettings(const UiSettings& settings) {
     HKEY key = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
                         &key, nullptr) != ERROR_SUCCESS) {
         return;
     }
-    WriteDword(key, name, static_cast<DWORD>(value));
+    WriteDword(key, L"ThemePreference",
+               static_cast<DWORD>(static_cast<int>(settings.themePreference)));
+    WriteDword(key, L"TaskbarMode",
+               static_cast<DWORD>(static_cast<int>(settings.taskbarMode)));
+    WriteDword(key, L"TaskbarGpu", static_cast<DWORD>(settings.taskbarGpu));
+    WriteDword(key, L"SampleIntervalMs", static_cast<DWORD>(settings.intervalMs));
+    WriteDword(key, L"PanelHistorySec", static_cast<DWORD>(settings.panelHistorySec));
     RegCloseKey(key);
-}
-
-void SaveUiSettings(const UiSettings& settings) {
-    SaveUiSettingValue(L"ThemePreference", settings.themePreference);
-    SaveUiSettingValue(L"TaskbarMode", settings.taskbarMode);
-    SaveUiSettingValue(L"TaskbarGpu", settings.taskbarGpu);
-    SaveUiSettingValue(L"SampleIntervalMs", settings.intervalMs);
-    SaveUiSettingValue(L"PanelHistorySec", settings.panelHistorySec);
 }
 
 bool IsSystemLightTheme(bool appsTheme) {
@@ -166,10 +166,10 @@ bool IsSystemLightTheme(bool appsTheme) {
 }
 
 bool ResolvePanelLightTheme(const UiSettings& settings) {
-    if (settings.themePreference == 1) {
+    if (settings.themePreference == ThemePreference::Light) {
         return true;
     }
-    if (settings.themePreference == 2) {
+    if (settings.themePreference == ThemePreference::Dark) {
         return false;
     }
     return IsSystemLightTheme(true);

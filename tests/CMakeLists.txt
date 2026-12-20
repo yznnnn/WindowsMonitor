@@ -1,0 +1,12 @@
+add_executable(wm_tests test_core.cpp)
+target_link_libraries(wm_tests PRIVATE wm_core)
+
+wm_apply_compile_options(wm_tests)
+add_test(NAME wm_tests COMMAND wm_tests)
+
+# Keep the embedded-payload extraction test self-contained in the build tree.
+# This also keeps ctest working when the system temp directory is less
+# permissive than the build directory (for example in a confined runner).
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tmp")
+set_tests_properties(wm_tests PROPERTIES
+  ENVIRONMENT "TEMP=${CMAKE_BINARY_DIR}/tmp;TMP=${CMAKE_BINARY_DIR}/tmp")

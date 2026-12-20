@@ -3,11 +3,11 @@
 
 Examples
 --------
-    python analyze.py cpu    build-calib/cpu.jsonl
-    python analyze.py memory build-calib/memory.jsonl
-    python analyze.py gpu    build-calib/gpu.jsonl --nvml build-calib/nvml-gpu.jsonl
-    python analyze.py net    build-calib/net.jsonl \
-        --traffic build-calib/net-dl20.jsonl --traffic build-calib/net-dl80.jsonl ...
+    python analyze.py cpu    cpu.jsonl
+    python analyze.py memory memory.jsonl
+    python analyze.py gpu    gpu.jsonl --nvml nvml-gpu.jsonl
+    python analyze.py net    net.jsonl \
+        --traffic net-dl20.jsonl --traffic net-dl80.jsonl ...
 
 The output is Markdown so it can be pasted into the calibration report.
 

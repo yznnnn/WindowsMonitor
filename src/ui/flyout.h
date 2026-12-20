@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app/settings.h"
+#include "core/app_settings.h"
 #include "core/history.h"
 #include "core/metrics.h"
 
@@ -10,6 +10,8 @@
 #include <vector>
 
 namespace wm {
+
+struct HardwareInfo;
 
 enum class FlyoutPage {
     Main,
@@ -41,11 +43,11 @@ public:
 
     bool EnsureCreated();
     void Show(const Snapshot& snapshot, bool paused, const SampleHistory& history,
-              const UiSettings& settings, bool lightTheme, const RECT& anchor, bool anchorValid,
-              bool openSettings = false);
+              const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme,
+              const RECT& anchor, bool anchorValid, bool openSettings = false);
     void Hide();
     void Update(const Snapshot& snapshot, bool paused, const SampleHistory& history,
-                const UiSettings& settings, bool lightTheme);
+                const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme);
     bool IsVisible() const;
 
 private:
@@ -79,6 +81,7 @@ private:
     Snapshot snapshot_{};
     const SampleHistory* history_ = nullptr;
     UiSettings settings_{};
+    const HardwareInfo* hardware_ = nullptr;
     bool lightTheme_ = true;
     bool paused_ = false;
     FlyoutPage page_ = FlyoutPage::Main;

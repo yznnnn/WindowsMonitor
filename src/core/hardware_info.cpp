@@ -7,10 +7,12 @@
 #include <strsafe.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstdint>
 #include <cwchar>
 #include <cwctype>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -18,8 +20,6 @@
 
 namespace wm {
 namespace {
-
-std::atomic<const HardwareInfo*> g_readyHardwareInfo{nullptr};
 
 std::wstring TrimCopy(std::wstring text) {
     const auto isSpace = [](wchar_t ch) {
@@ -454,39 +454,44 @@ HardwareInfo CollectHardwareInfo() {
     return info;
 }
 
-HardwareInfo& HardwareInfoInstance() {
-    static HardwareInfo info = CollectHardwareInfo();
-    return info;
-}
-
 }  // namespace
 
-const HardwareInfo& GetHardwareInfo() {
-    const HardwareInfo& info = HardwareInfoInstance();
-    g_readyHardwareInfo.store(&info, std::memory_order_release);
-    return info;
-}
+struct HardwareInventory::State {
+    mutable std::mutex mutex;
+    std::optional<HardwareInfo> info;
+};
 
-const HardwareInfo* TryGetHardwareInfo() {
-    return g_readyHardwareInfo.load(std::memory_order_acquire);
-}
+HardwareInventory::HardwareInventory() : state_(std::make_shared<State>()) {}
 
-void WarmHardwareInfo() {
-    (void)HardwareInfoInstance();
-}
+HardwareInventory::~HardwareInventory() = default;
 
-void WarmHardwareInfoInBackground() {
-    static bool started = false;
-    if (started) {
-        return;
+bool HardwareInventory::Start() {
+    if (started_) {
+        return false;
     }
+    started_ = true;
+    std::shared_ptr<State> state = state_;
     try {
-        std::thread([] { (void)HardwareInfoInstance(); }).detach();
-        started = true;
+        std::thread worker([state = std::move(state)] {
+            HardwareInfo info = CollectHardwareInfo();
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->info.emplace(std::move(info));
+        });
+        // Deliberately detached: WMI has no reliable cancellation and a local
+        // provider can block indefinitely. The worker owns a shared State, so
+        // it never dereferences a destroyed HardwareInventory.
+        worker.detach();
+        return true;
     } catch (...) {
-        // If a thread cannot be created the flyout still calls
-        // GetHardwareInfo() lazily; the static initializer is thread-safe.
+        // Hardware details are optional. Leaving state->info empty makes views show
+        // their unavailable state without blocking or inventing data.
+        return false;
     }
+}
+
+const HardwareInfo* HardwareInventory::TryGet() const {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return state_->info ? &*state_->info : nullptr;
 }
 
 }  // namespace wm

@@ -1,7 +1,9 @@
-#include "app/mini_bar.h"
+#include "ui/mini_bar.h"
 
-#include "app/settings.h"
-#include "app/win32_utils.h"
+#include "core/view_model.h"
+#include "platform/win32_utils.h"
+#include "ui/ui_actions.h"
+#include "ui/ui_paint.h"
 
 #include <objidl.h>
 #include <gdiplus.h>
@@ -25,21 +27,6 @@ Gdiplus::Color Rgb(int r, int g, int b, int a = 255) {
                           static_cast<BYTE>(b));
 }
 
-void AddRoundedRectangle(Gdiplus::GraphicsPath& path, float x, float y, float width,
-                         float height, float radius) {
-    radius = std::min(radius, std::min(width, height) / 2.0f);
-    const float diameter = radius * 2.0f;
-    if (diameter <= 0.01f) {
-        path.AddRectangle(Gdiplus::RectF(x, y, width, height));
-        return;
-    }
-    path.AddArc(x, y, diameter, diameter, 180.0f, 90.0f);
-    path.AddArc(x + width - diameter, y, diameter, diameter, 270.0f, 90.0f);
-    path.AddArc(x + width - diameter, y + height - diameter, diameter, diameter, 0.0f, 90.0f);
-    path.AddArc(x, y + height - diameter, diameter, diameter, 90.0f, 90.0f);
-    path.CloseFigure();
-}
-
 void DrawLeft(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::Font& font,
               Gdiplus::Brush& brush, float x, float y) {
     graphics.DrawString(text.c_str(), -1, &font, Gdiplus::PointF(x, y), &brush);
@@ -47,8 +34,13 @@ void DrawLeft(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::Fo
 
 }  // namespace
 
-MiniBar::MiniBar(HINSTANCE instance, HWND owner, UINT clickMessage, UINT menuMessage)
-    : instance_(instance), owner_(owner), clickMessage_(clickMessage), menuMessage_(menuMessage) {}
+MiniBar::MiniBar(HINSTANCE instance, HWND owner, UINT clickMessage, UINT menuMessage,
+                 MiniBarSettings settings)
+    : instance_(instance),
+      owner_(owner),
+      clickMessage_(clickMessage),
+      menuMessage_(menuMessage),
+      settings_(settings) {}
 
 MiniBar::~MiniBar() {
     if (window_ != nullptr) {
@@ -146,13 +138,11 @@ void MiniBar::PositionFromSettingsOrDefault() {
     GetWindowRect(window_, &rect);
     const int width = rect.right - rect.left;
     const int height = rect.bottom - rect.top;
-    const MiniBarSettings settings = LoadMiniBarSettings();
-
     int x = 0;
     int y = 0;
-    if (settings.hasPosition) {
-        x = settings.x;
-        y = settings.y;
+    if (settings_.hasPosition) {
+        x = settings_.x;
+        y = settings_.y;
     } else {
         MONITORINFO monitorInfo{};
         monitorInfo.cbSize = sizeof(monitorInfo);
@@ -219,13 +209,14 @@ void MiniBar::SnapToWorkArea() {
     SetWindowPos(window_, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
-void MiniBar::SavePosition() {
+void MiniBar::NotifyMoved() {
     if (window_ == nullptr) {
         return;
     }
     RECT rect{};
     if (GetWindowRect(window_, &rect)) {
-        SaveMiniBarPosition(rect.left, rect.top);
+        PostMessageW(owner_, ui::kMiniBarMovedMessage, static_cast<WPARAM>(rect.left),
+                     static_cast<LPARAM>(rect.top));
     }
 }
 
@@ -334,7 +325,7 @@ LRESULT MiniBar::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 if (moved) {
                     dragMoved_ = false;
                     SnapToWorkArea();
-                    SavePosition();
+                    NotifyMoved();
                 } else {
                     dragMoved_ = false;
                     PostMessageW(owner_, clickMessage_, 0, 0);
@@ -419,8 +410,9 @@ void MiniBar::Paint(HDC dc) {
     // Subtle border and column separators.
     Gdiplus::Pen borderPen(Rgb(58, 61, 70), std::max(1.0f, scale));
     Gdiplus::GraphicsPath borderPath;
-    AddRoundedRectangle(borderPath, px(0.5), px(0.5), static_cast<float>(width) - px(1.0),
-                        static_cast<float>(height) - px(1.0), px(9));
+    paint::AddRoundedRectangle(borderPath, px(0.5), px(0.5),
+                               static_cast<float>(width) - px(1.0),
+                               static_cast<float>(height) - px(1.0), px(9));
     graphics.DrawPath(&borderPen, &borderPath);
     graphics.DrawLine(&borderPen, px(96), px(8), px(96), px(24));
     graphics.DrawLine(&borderPen, px(192), px(8), px(192), px(24));
@@ -442,11 +434,9 @@ void MiniBar::Paint(HDC dc) {
 
     std::wstring memoryText = L"—";
     Gdiplus::Brush* memoryValueBrush = &faintBrush;
-    if (snapshot_.memory.valid) {
-        const double percent = ComputeMemoryUsagePercent(snapshot_.memory.totalBytes,
-                                                         snapshot_.memory.availableBytes);
+    if (const auto percent = MemoryUsagePercent(snapshot_)) {
         wchar_t buffer[32]{};
-        StringCchPrintfW(buffer, _countof(buffer), L"%.1f%%", percent);
+        StringCchPrintfW(buffer, _countof(buffer), L"%.1f%%", *percent);
         memoryText = buffer;
         memoryValueBrush = &memoryBrush;
     }

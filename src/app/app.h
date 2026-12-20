@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app/settings.h"
+#include "core/app_settings.h"
 #include "core/history.h"
 #include "core/metrics.h"
 
@@ -12,11 +12,13 @@
 namespace wm {
 
 class Flyout;
+class HardwareInventory;
 class MiniBar;
 class Sampler;
 class TaskbarBar;
 class TemperatureClient;
 class TrayIcon;
+struct HardwareInfo;
 
 class App {
 public:
@@ -36,6 +38,7 @@ private:
     static constexpr UINT kMiniBarMenuMessage = WM_APP + 5;
     static constexpr UINT kTaskbarBarClickMessage = WM_APP + 6;
     static constexpr UINT kTrayIconId = 1;
+    static constexpr UINT_PTR kHardwareReadyTimerId = 1;
 
     static LRESULT CALLBACK HiddenWindowProc(HWND window, UINT message, WPARAM wParam,
                                              LPARAM lParam);
@@ -50,6 +53,7 @@ private:
     void ShowContextMenu();
     void HandleMenuCommand(UINT command);
     void SetPaused(bool paused);
+    void EnsureMiniBar();
     void SetMiniBarEnabled(bool enabled);
     void SetTaskbarBarEnabled(bool enabled);
     void UpdateBarsAndDetails();
@@ -59,6 +63,7 @@ private:
     void RefreshThemeFromSystem(bool force);
     void HandleUiAction(int action, int value);
     void RefreshFlyout();
+    const HardwareInfo* CurrentHardwareInfo() const;
     RECT GetTrayAnchor(bool& anchorValid) const;
     std::wstring MakeTooltip() const;
 
@@ -68,6 +73,9 @@ private:
     UINT taskbarCreatedMessage_ = 0;
     bool wtsRegistered_ = false;
 
+    // Declared before the views so their borrowed pointers remain valid for
+    // the entire lifetime of those views.
+    std::unique_ptr<HardwareInventory> hardwareInfo_;
     std::unique_ptr<Sampler> sampler_;
     std::unique_ptr<TrayIcon> tray_;
     std::unique_ptr<Flyout> flyout_;
@@ -87,7 +95,7 @@ private:
     bool trayIconLight_ = true;
     bool hasSnapshot_ = false;
     bool paused_ = false;
-    bool miniBarEnabled_ = false;
+    MiniBarSettings miniBarSettings_{};
     bool taskbarBarEnabled_ = true;
     bool temperatureEnabled_ = false;
 };

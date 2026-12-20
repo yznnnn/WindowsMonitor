@@ -1,6 +1,6 @@
-#include "app/autostart.h"
+#include "platform/autostart.h"
 
-#include "app/win32_utils.h"
+#include "platform/win32_utils.h"
 
 #include <windows.h>
 #include <lmcons.h>

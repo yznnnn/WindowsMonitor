@@ -1,4 +1,4 @@
-#include "app/tray_icon.h"
+#include "ui/tray_icon.h"
 
 #include <objidl.h>
 #include <gdiplus.h>

@@ -1,4 +1,4 @@
-#include "app/ui_data.h"
+#include "core/view_model.h"
 
 #include "core/hardware_info.h"
 
@@ -32,9 +32,42 @@ bool ContainsIgnoreCase(const std::wstring& text, const wchar_t* needle) {
     return NormalizedKey(text).find(NormalizedKey(needle)) != std::wstring::npos;
 }
 
+const TemperatureReading* SelectGpuReading(const Snapshot& snapshot,
+                                           const std::wstring* adapterName) {
+    const TemperatureReading* selected = nullptr;
+    for (const TemperatureReading& reading : snapshot.temperatures) {
+        if (_wcsicmp(reading.category.c_str(), L"gpu") != 0) {
+            continue;
+        }
+        if (adapterName != nullptr && !HardwareNamesMatch(reading.hardware, *adapterName)) {
+            continue;
+        }
+        if (selected == nullptr) {
+            selected = &reading;
+        }
+        if (ContainsIgnoreCase(reading.sensor, L"core") &&
+            !ContainsIgnoreCase(reading.sensor, L"hot")) {
+            return &reading;
+        }
+    }
+    return selected;
+}
+
 }  // namespace
 
-ThermalState ResolveCpuThermal(const Snapshot& snapshot) {
+std::optional<double> MemoryUsagePercent(const Snapshot& snapshot) {
+    if (!snapshot.memory.valid || snapshot.memory.totalBytes == 0) {
+        return std::nullopt;
+    }
+    const double percent = ComputeMemoryUsagePercent(snapshot.memory.totalBytes,
+                                                     snapshot.memory.availableBytes);
+    if (!std::isfinite(percent)) {
+        return std::nullopt;
+    }
+    return std::clamp(percent, 0.0, 100.0);
+}
+
+ThermalState ResolveCpuThermal(const Snapshot& snapshot, const HardwareInfo* hardware) {
     ThermalState state;
     const TemperatureReading* selected = nullptr;
     for (const TemperatureReading& reading : snapshot.temperatures) {
@@ -55,7 +88,7 @@ ThermalState ResolveCpuThermal(const Snapshot& snapshot) {
         state.sensor = selected->sensor;
     }
 
-    if (const HardwareInfo* hardware = TryGetHardwareInfo()) {
+    if (hardware != nullptr) {
         state.limitC = CpuReferenceTemperatureC(hardware->cpu.fullName);
         if (!state.limitC) {
             state.limitC = CpuReferenceTemperatureC(hardware->cpu.name);
@@ -72,23 +105,7 @@ ThermalState ResolveGpuThermal(const Snapshot& snapshot, std::size_t gpuIndex) {
         return state;
     }
     const GpuAdapterSample& gpu = snapshot.gpus[gpuIndex];
-    const TemperatureReading* selected = nullptr;
-    for (const TemperatureReading& reading : snapshot.temperatures) {
-        if (_wcsicmp(reading.category.c_str(), L"gpu") != 0) {
-            continue;
-        }
-        if (!HardwareNamesMatch(reading.hardware, gpu.name)) {
-            continue;
-        }
-        if (selected == nullptr) {
-            selected = &reading;
-        }
-        if (ContainsIgnoreCase(reading.sensor, L"core") &&
-            !ContainsIgnoreCase(reading.sensor, L"hot")) {
-            selected = &reading;
-            break;
-        }
-    }
+    const TemperatureReading* selected = SelectGpuReading(snapshot, &gpu.name);
     if (selected != nullptr && std::isfinite(selected->celsius)) {
         state.hasReading = true;
         state.celsius = selected->celsius;
@@ -96,6 +113,19 @@ ThermalState ResolveGpuThermal(const Snapshot& snapshot, std::size_t gpuIndex) {
     }
     if (gpu.temperatureLimitC > 0) {
         state.limitC = static_cast<double>(gpu.temperatureLimitC);
+    }
+    state.band = ClassifyThermal(state.hasReading ? std::optional<double>(state.celsius) : std::nullopt,
+                                 state.limitC);
+    return state;
+}
+
+ThermalState ResolveAnyGpuThermal(const Snapshot& snapshot) {
+    ThermalState state;
+    const TemperatureReading* selected = SelectGpuReading(snapshot, nullptr);
+    if (selected != nullptr && std::isfinite(selected->celsius)) {
+        state.hasReading = true;
+        state.celsius = selected->celsius;
+        state.sensor = selected->sensor;
     }
     state.band = ClassifyThermal(state.hasReading ? std::optional<double>(state.celsius) : std::nullopt,
                                  state.limitC);
@@ -117,6 +147,28 @@ std::wstring ThermalUnavailableReason(const Snapshot& snapshot) {
 
 const NetworkInterfaceSample* PrimaryNetwork(const Snapshot& snapshot) {
     return SelectPrimaryNetwork(snapshot.networks);
+}
+
+NetworkRateSummary PrimaryNetworkRate(const Snapshot& snapshot) {
+    NetworkRateSummary rate;
+    const NetworkInterfaceSample* network = PrimaryNetwork(snapshot);
+    if (!snapshot.networkSampled || network == nullptr || !network->connected ||
+        !network->ratesValid || !std::isfinite(network->receiveBytesPerSecond) ||
+        !std::isfinite(network->transmitBytesPerSecond) ||
+        network->receiveBytesPerSecond < 0.0 || network->transmitBytesPerSecond < 0.0) {
+        return rate;
+    }
+    rate.valid = true;
+    rate.receiveBytesPerSecond = network->receiveBytesPerSecond;
+    rate.transmitBytesPerSecond = network->transmitBytesPerSecond;
+    return rate;
+}
+
+NetworkRateSummary TaskbarNetworkRate(const Snapshot& snapshot) {
+    if (!snapshot.networkSampled) {
+        return {};
+    }
+    return AggregateNetworkRates(snapshot.networks);
 }
 
 bool IsIntegratedGpu(const GpuAdapterSample& gpu) {

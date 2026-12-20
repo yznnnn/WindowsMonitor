@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/app_settings.h"
 #include "core/metrics.h"
 
 #include <windows.h>
@@ -10,7 +11,8 @@ namespace wm {
 // lazily and does not activate when clicked or dragged.
 class MiniBar {
 public:
-    MiniBar(HINSTANCE instance, HWND owner, UINT clickMessage, UINT menuMessage);
+    MiniBar(HINSTANCE instance, HWND owner, UINT clickMessage, UINT menuMessage,
+            MiniBarSettings settings);
     ~MiniBar();
 
     MiniBar(const MiniBar&) = delete;
@@ -34,7 +36,7 @@ private:
     void ApplyDpi();
     void PositionFromSettingsOrDefault();
     void SnapToWorkArea();
-    void SavePosition();
+    void NotifyMoved();
 
     HINSTANCE instance_ = nullptr;
     HWND owner_ = nullptr;
@@ -42,6 +44,7 @@ private:
     UINT menuMessage_ = 0;
     HWND window_ = nullptr;
     UINT dpi_ = 96;
+    MiniBarSettings settings_{};
     Snapshot snapshot_{};
     bool paused_ = false;
     bool positionInitialized_ = false;

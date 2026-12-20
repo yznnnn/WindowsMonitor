@@ -1,4 +1,5 @@
 #include "core/history.h"
+#include "core/view_model.h"
 
 #include <windows.h>
 
@@ -78,20 +79,15 @@ void SampleHistory::AppendAt(double timeSeconds, const Snapshot& snapshot) {
     sample.timeSeconds = timeSeconds;
     sample.cpuValid = snapshot.cpu.valid && std::isfinite(snapshot.cpu.percent);
     sample.cpuPercent = sample.cpuValid ? std::clamp(snapshot.cpu.percent, 0.0, 100.0) : 0.0;
-    if (snapshot.memory.valid && snapshot.memory.totalBytes > 0) {
+    if (const auto memoryPercent = MemoryUsagePercent(snapshot)) {
         sample.memoryValid = true;
-        sample.memoryPercent = std::clamp(
-            ComputeMemoryUsagePercent(snapshot.memory.totalBytes, snapshot.memory.availableBytes),
-            0.0, 100.0);
+        sample.memoryPercent = *memoryPercent;
     }
-    const NetworkInterfaceSample* network = SelectPrimaryNetwork(snapshot.networks);
-    if (network != nullptr && network->connected && network->ratesValid &&
-        std::isfinite(network->receiveBytesPerSecond) &&
-        std::isfinite(network->transmitBytesPerSecond) &&
-        network->receiveBytesPerSecond >= 0.0 && network->transmitBytesPerSecond >= 0.0) {
+    const NetworkRateSummary network = PrimaryNetworkRate(snapshot);
+    if (network.valid) {
         sample.networkValid = true;
-        sample.receiveBytesPerSecond = network->receiveBytesPerSecond;
-        sample.transmitBytesPerSecond = network->transmitBytesPerSecond;
+        sample.receiveBytesPerSecond = network.receiveBytesPerSecond;
+        sample.transmitBytesPerSecond = network.transmitBytesPerSecond;
     }
     sample.gpus.reserve(snapshot.gpus.size());
     for (std::size_t i = 0; i < snapshot.gpus.size(); ++i) {

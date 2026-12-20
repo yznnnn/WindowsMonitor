@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app/theme.h"
+#include "ui/theme.h"
 #include "core/history.h"
 
 #include <objidl.h>

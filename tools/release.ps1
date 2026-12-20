@@ -29,7 +29,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($BuildDir)) {
-    $BuildDir = Join-Path $root 'build-release'
+    $BuildDir = Join-Path $root 'out\release'
 }
 if ([string]::IsNullOrWhiteSpace($DistDir)) {
     $DistDir = Join-Path $root 'dist'

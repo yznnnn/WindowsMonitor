@@ -1,11 +1,13 @@
 #include "core/metrics.h"
 #include "core/latest_value.h"
 #include "core/details.h"
+#include "core/hardware_info.h"
 #include "core/temperature_payload.h"
 #include "core/history.h"
 #include "core/thermal.h"
-#include "app/settings.h"
-#include "app/ui_data.h"
+#include "core/app_settings.h"
+#include "core/view_model.h"
+#include "core/format.h"
 
 #include <windows.h>
 
@@ -85,6 +87,51 @@ void TestMemoryUsage() {
            "all-available memory should be zero percent");
     Expect(NearlyEqual(wm::ComputeMemoryUsagePercent(0, 0), 0.0),
            "zero total memory should be guarded");
+}
+
+void TestSnapshotMemoryPercent() {
+    wm::Snapshot snapshot;
+    Expect(!wm::MemoryUsagePercent(snapshot).has_value(),
+           "an invalid memory snapshot should not produce a percentage");
+
+    snapshot.memory.valid = true;
+    Expect(!wm::MemoryUsagePercent(snapshot).has_value(),
+           "a validated snapshot without total memory should not produce a percentage");
+
+    snapshot.memory.totalBytes = 1000;
+    snapshot.memory.availableBytes = 250;
+    const auto percent = wm::MemoryUsagePercent(snapshot);
+    Expect(percent.has_value() && NearlyEqual(*percent, 75.0),
+           "valid snapshot memory should use total minus available");
+
+    snapshot.memory.availableBytes = 0;
+    Expect(wm::MemoryUsagePercent(snapshot) == std::optional<double>(100.0),
+           "fully used memory should report 100 percent");
+
+    snapshot.memory.availableBytes = 2000;
+    Expect(wm::MemoryUsagePercent(snapshot) == std::optional<double>(0.0),
+           "snapshot memory percentage should clamp below zero");
+}
+
+void TestValueFormatting() {
+    Expect(wm::FormatBytes(0) == L"0 B", "byte formatting should keep small values in bytes");
+    Expect(wm::FormatBytes(1536, 1) == L"1.5 KB", "byte formatting should use binary units");
+    Expect(wm::FormatBytes(1024ULL * 1024ULL) == L"1.0 MB",
+           "byte formatting should select the matching unit");
+    Expect(wm::FormatByteRate(1536.0) == L"1.5 KB/s",
+           "rate formatting should append the per-second unit");
+    Expect(wm::FormatByteRate(std::numeric_limits<double>::infinity()) == L"—",
+           "an invalid rate should render as a missing value");
+    Expect(wm::FormatFixed(1.2, 2) == L"1.20", "fixed formatting should honour its precision");
+
+    std::wstring number;
+    std::wstring unit;
+    wm::SplitValueUnit(L"12.3 MB/s", number, unit);
+    Expect(number == L"12.3" && unit == L"MB/s",
+           "value/unit splitting should keep the last space as the separator");
+    wm::SplitValueUnit(L"—", number, unit);
+    Expect(number == L"—" && unit.empty(),
+           "a value without a unit should be returned unchanged by the splitter");
 }
 
 void TestNetworkRate() {
@@ -200,6 +247,44 @@ void TestAggregateNetworkRatesPrefersHardware() {
            "virtual-only fallback should sum all valid connected adapters");
     Expect(NearlyEqual(virtualOnly.transmitBytesPerSecond, 195.0),
            "virtual-only fallback should sum transmit rates");
+}
+
+void TestNetworkDisplayPolicies() {
+    wm::Snapshot snapshot;
+    snapshot.networkSampled = true;
+    wm::NetworkInterfaceSample physical;
+    physical.connected = true;
+    physical.hardware = true;
+    physical.ratesValid = true;
+    physical.receiveBytesPerSecond = 100.0;
+    physical.transmitBytesPerSecond = 10.0;
+    wm::NetworkInterfaceSample tunnel;
+    tunnel.connected = true;
+    tunnel.ratesValid = true;
+    tunnel.receiveBytesPerSecond = 900.0;
+    tunnel.transmitBytesPerSecond = 90.0;
+    wm::NetworkInterfaceSample secondPhysical;
+    secondPhysical.connected = true;
+    secondPhysical.hardware = true;
+    secondPhysical.ratesValid = true;
+    secondPhysical.receiveBytesPerSecond = 50.0;
+    secondPhysical.transmitBytesPerSecond = 5.0;
+    snapshot.networks = {physical, tunnel, secondPhysical};
+
+    const wm::NetworkRateSummary primary = wm::PrimaryNetworkRate(snapshot);
+    Expect(primary.valid && NearlyEqual(primary.receiveBytesPerSecond, 100.0) &&
+               NearlyEqual(primary.transmitBytesPerSecond, 10.0),
+           "the home network card should use one selected adapter's rate");
+
+    const wm::NetworkRateSummary taskbar = wm::TaskbarNetworkRate(snapshot);
+    Expect(taskbar.valid && NearlyEqual(taskbar.receiveBytesPerSecond, 150.0) &&
+               NearlyEqual(taskbar.transmitBytesPerSecond, 15.0),
+           "the taskbar should sum valid physical adapters without double-counting a tunnel");
+
+    snapshot.networkSampled = false;
+    Expect(!wm::PrimaryNetworkRate(snapshot).valid &&
+               !wm::TaskbarNetworkRate(snapshot).valid,
+           "network display policies must keep an unsampled frame unavailable");
 }
 
 void TestPrimaryNetworkSelection() {
@@ -338,6 +423,57 @@ void TestThermalClassification() {
            "unknown CPU models must not inherit another model's limit");
     Expect(!wm::CpuReferenceTemperatureC(L"").has_value(),
            "an empty CPU model must not produce a limit");
+}
+
+void TestResolvedThermalRules() {
+    wm::Snapshot snapshot;
+    snapshot.temperatureEnabled = true;
+    snapshot.temperatureConnected = true;
+    snapshot.temperatures.push_back({L"cpu", L"CPU", L"Core Average", 70.0});
+    snapshot.temperatures.push_back({L"cpu", L"CPU", L"CPU Package", 65.0});
+
+    wm::HardwareInfo hardware;
+    hardware.cpu.fullName = L"13th Gen Intel(R) Core(TM) i9-13900HX";
+    const wm::ThermalState cpu = wm::ResolveCpuThermal(snapshot, &hardware);
+    Expect(cpu.hasReading && NearlyEqual(cpu.celsius, 65.0),
+           "CPU thermal resolution should prefer the package sensor");
+    Expect(cpu.sensor == L"CPU Package",
+           "CPU thermal resolution should expose the selected sensor");
+    Expect(cpu.limitC && NearlyEqual(*cpu.limitC, 100.0),
+           "CPU thermal resolution should use the supplied inventory for its limit");
+
+    const wm::ThermalState withoutInventory = wm::ResolveCpuThermal(snapshot, nullptr);
+    Expect(withoutInventory.hasReading && NearlyEqual(withoutInventory.celsius, 65.0),
+           "thermal resolution should work before the inventory is ready");
+    Expect(!withoutInventory.limitC.has_value(),
+           "a missing inventory must not invent a temperature limit");
+
+    snapshot.gpus.resize(2);
+    snapshot.gpus[0].name = L"Intel(R) UHD Graphics";
+    snapshot.gpus[1].name = L"NVIDIA GeForce RTX 4060 Laptop GPU";
+    snapshot.gpus[1].temperatureLimitC = 87;
+    snapshot.temperatures.push_back({L"gpu", L"Intel(R) UHD Graphics", L"GPU Core", 45.0});
+    snapshot.temperatures.push_back(
+        {L"gpu", L"NVIDIA GeForce RTX 4060 Laptop GPU", L"GPU Hot Spot", 90.0});
+    snapshot.temperatures.push_back(
+        {L"gpu", L"NVIDIA GeForce RTX 4060 Laptop GPU", L"GPU Core", 60.0});
+
+    const wm::ThermalState intel = wm::ResolveGpuThermal(snapshot, 0);
+    Expect(intel.hasReading && NearlyEqual(intel.celsius, 45.0),
+           "each GPU should match its own sensor by adapter name");
+    const wm::ThermalState nvidia = wm::ResolveGpuThermal(snapshot, 1);
+    Expect(nvidia.hasReading && NearlyEqual(nvidia.celsius, 60.0),
+           "GPU thermal resolution should prefer core temperature over hot spot");
+    Expect(nvidia.limitC && NearlyEqual(*nvidia.limitC, 87.0),
+           "GPU thermal resolution should keep the adapter-specific limit");
+
+    wm::Snapshot withoutAdapters = snapshot;
+    withoutAdapters.gpus.clear();
+    const wm::ThermalState unbound = wm::ResolveAnyGpuThermal(withoutAdapters);
+    Expect(unbound.hasReading,
+           "the tooltip fallback should retain a GPU temperature without adapter details");
+    Expect(!unbound.limitC.has_value(),
+           "an unbound GPU temperature must not borrow another adapter's limit");
 }
 
 wm::Snapshot MakeHistorySnapshot(int step) {
@@ -638,7 +774,7 @@ void TestTaskbarGpuDefaultAndSettingsDefaults() {
            "an empty GPU list should resolve to zero");
 
     const wm::UiSettings defaults;
-    Expect(defaults.themePreference == 2,
+    Expect(defaults.themePreference == wm::ThemePreference::Dark,
            "the default panel theme should be the dark Dracula theme");
     Expect(defaults.taskbarGpu == -1,
            "the default taskbar GPU should be automatic (first discrete adapter)");
@@ -649,14 +785,18 @@ void TestTaskbarGpuDefaultAndSettingsDefaults() {
 int main() {
     TestCpuUsage();
     TestMemoryUsage();
+    TestSnapshotMemoryPercent();
+    TestValueFormatting();
     TestNetworkRate();
     TestAggregateNetworkRates();
     TestAggregateNetworkRatesPrefersHardware();
+    TestNetworkDisplayPolicies();
     TestPrimaryNetworkSelection();
     TestLatestValue();
     TestGpuLuidParsing();
     TestGpuVersionFormatting();
     TestThermalClassification();
+    TestResolvedThermalRules();
     TestHistoryTimeWindows();
     TestHistoryGpuSeparation();
     TestTaskbarWaveform();

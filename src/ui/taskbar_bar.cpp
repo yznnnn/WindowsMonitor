@@ -1,10 +1,11 @@
-#include "app/taskbar_bar.h"
+#include "ui/taskbar_bar.h"
 
-#include "app/theme.h"
-#include "app/ui_data.h"
-#include "app/ui_fonts.h"
-#include "app/ui_paint.h"
-#include "app/win32_utils.h"
+#include "ui/theme.h"
+#include "core/view_model.h"
+#include "core/format.h"
+#include "ui/ui_fonts.h"
+#include "ui/ui_paint.h"
+#include "platform/win32_utils.h"
 
 #include <objidl.h>
 #include <gdiplus.h>
@@ -64,17 +65,6 @@ int RectWidth(const RECT& rect) {
 
 int RectHeight(const RECT& rect) {
     return static_cast<int>(rect.bottom - rect.top);
-}
-
-void SplitRate(const std::wstring& formatted, std::wstring& number, std::wstring& unit) {
-    const std::size_t space = formatted.rfind(L' ');
-    if (space == std::wstring::npos) {
-        number = formatted;
-        unit.clear();
-        return;
-    }
-    number = formatted.substr(0, space);
-    unit = formatted.substr(space + 1);
 }
 
 void DrawValuePercent(Graphics& graphics, Font& valueFont, Font& percentFont, float rightX,
@@ -153,13 +143,9 @@ void DrawWave(Graphics& graphics,
 
 void DrawMemoryDial(Graphics& graphics, Font& valueFont, Font& percentFont, Font& labelFont,
                     const Snapshot& snapshot, const Palette& palette) {
-    bool valid = snapshot.memory.valid && snapshot.memory.totalBytes > 0;
-    double percent = 0.0;
-    if (valid) {
-        percent = std::clamp(
-            ComputeMemoryUsagePercent(snapshot.memory.totalBytes, snapshot.memory.availableBytes),
-            0.0, 100.0);
-    }
+    const auto memoryPercent = MemoryUsagePercent(snapshot);
+    const bool valid = memoryPercent.has_value();
+    const double percent = memoryPercent.value_or(0.0);
     Gdiplus::RectF arc(183.0f - 17.6f, 22.0f - 17.6f, 35.2f, 35.2f);
     Pen track(WithAlpha(palette.ram, 56), 2.8f);
     track.SetStartCap(Gdiplus::LineCapRound);
@@ -213,7 +199,7 @@ void DrawNetworkPair(Graphics& graphics, Font& valueFont, Font& unitFont, bool n
         if (rate.valid) {
             std::wstring formatted = FormatByteRate(download ? rate.receiveBytesPerSecond
                                                               : rate.transmitBytesPerSecond);
-            SplitRate(formatted, number, unit);
+            SplitValueUnit(formatted, number, unit);
         }
         paint::DrawTextAt(graphics, number, valueFont, palette.white, valueRight, baseline,
                         paint::HAlign::Right);
@@ -226,7 +212,8 @@ void DrawNetworkPair(Graphics& graphics, Font& valueFont, Font& unitFont, bool n
 
 void DrawHorizontalContent(Graphics& graphics, const Snapshot& snapshot,
                            const SampleHistory& history, const UiSettings& settings,
-                           const Palette& palette, float width, float height) {
+                           const HardwareInfo* hardware, const Palette& palette, float width,
+                           float height) {
     // The design's 44-DIP coordinates assume the Windows 11 taskbar. If the
     // host taskbar is taller, centre the 44-DIP composition vertically.
     const float offsetY = std::max(0.0f, (height - 44.0f) / 2.0f);
@@ -253,10 +240,10 @@ void DrawHorizontalContent(Graphics& graphics, const Snapshot& snapshot,
     paint::RegisterFontMetrics(netValue, numberFamily);
     paint::RegisterFontMetrics(netUnit, numberFamily);
 
-    const int mode = settings.taskbarMode;
-    const bool all = mode != 1;
-    const bool netOnly = mode == 1;
-    const bool hardwareOnly = mode == 2;
+    const TaskbarMode mode = settings.taskbarMode;
+    const bool all = mode != TaskbarMode::NetworkOnly;
+    const bool netOnly = mode == TaskbarMode::NetworkOnly;
+    const bool hardwareOnly = mode == TaskbarMode::HardwareOnly;
     const std::size_t gpuIndex = static_cast<std::size_t>(
         ResolveTaskbarGpuIndex(snapshot.gpus, settings.taskbarGpu));
     const GpuAdapterSample* gpu = gpuIndex < snapshot.gpus.size() ? &snapshot.gpus[gpuIndex]
@@ -275,7 +262,7 @@ void DrawHorizontalContent(Graphics& graphics, const Snapshot& snapshot,
             paint::DrawTextAt(graphics, L"—", value, palette.mid, 106.0f, 17.0f,
                             paint::HAlign::Right);
         }
-        const ThermalState cpuThermal = ResolveCpuThermal(snapshot);
+        const ThermalState cpuThermal = ResolveCpuThermal(snapshot, hardware);
         if (cpuThermal.hasReading) {
             wchar_t text[32]{};
             StringCchPrintfW(text, _countof(text), L"%.0f°C", cpuThermal.celsius);
@@ -323,14 +310,7 @@ void DrawHorizontalContent(Graphics& graphics, const Snapshot& snapshot,
     }
 
     if (!hardwareOnly) {
-        NetworkRateSummary rate;
-        const NetworkInterfaceSample* primary = SelectPrimaryNetwork(snapshot.networks);
-        if (snapshot.networkSampled && primary != nullptr && primary->connected &&
-            primary->ratesValid) {
-            rate.valid = true;
-            rate.receiveBytesPerSecond = primary->receiveBytesPerSecond;
-            rate.transmitBytesPerSecond = primary->transmitBytesPerSecond;
-        }
+        const NetworkRateSummary rate = TaskbarNetworkRate(snapshot);
         DrawNetworkPair(graphics, netValue, netUnit, netOnly, rate, palette);
     }
     (void)width;
@@ -344,11 +324,8 @@ void DrawVerticalContent(Graphics& graphics, const Snapshot& snapshot, const Sam
     Font small(&family, 11.0f, FontStyleRegular, UnitPixel);
     paint::RegisterFontMetrics(small, family);
     const int cpu = snapshot.cpu.valid ? static_cast<int>(std::lround(snapshot.cpu.percent)) : -1;
-    const double memoryPercent =
-        snapshot.memory.valid ? ComputeMemoryUsagePercent(snapshot.memory.totalBytes,
-                                                           snapshot.memory.availableBytes)
-                              : -1.0;
-    const int mem = memoryPercent >= 0.0 ? static_cast<int>(std::lround(memoryPercent)) : -1;
+    const auto memoryPercent = MemoryUsagePercent(snapshot);
+    const int mem = memoryPercent ? static_cast<int>(std::lround(*memoryPercent)) : -1;
     wchar_t cpuText[48]{};
     wchar_t memText[48]{};
     if (cpu >= 0) {
@@ -371,7 +348,8 @@ void DrawVerticalContent(Graphics& graphics, const Snapshot& snapshot, const Sam
 
 void DrawContent(Graphics& graphics, int pixelWidth, int pixelHeight, bool horizontal, bool paused,
                  UINT dpi, const Snapshot& snapshot, const SampleHistory& history,
-                 const UiSettings& settings, bool lightTheme, bool alphaBackground) {
+                 const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme,
+                 bool alphaBackground) {
     (void)paused;
     if (alphaBackground) {
         // An almost-transparent fill keeps the entire monitor strip hit-testable
@@ -386,8 +364,8 @@ void DrawContent(Graphics& graphics, int pixelWidth, int pixelHeight, bool horiz
     const float logicalWidth = static_cast<float>(pixelWidth) / scale;
     const float logicalHeight = static_cast<float>(pixelHeight) / scale;
     if (horizontal) {
-        DrawHorizontalContent(graphics, snapshot, history, settings, palette, logicalWidth,
-                              logicalHeight);
+        DrawHorizontalContent(graphics, snapshot, history, settings, hardware, palette,
+                              logicalWidth, logicalHeight);
     } else {
         DrawVerticalContent(graphics, snapshot, history, settings, palette);
     }
@@ -395,11 +373,11 @@ void DrawContent(Graphics& graphics, int pixelWidth, int pixelHeight, bool horiz
 
 }  // namespace
 
-int TaskbarBar::ModeLogicalWidth(int taskbarMode) {
+int TaskbarBar::ModeLogicalWidth(TaskbarMode taskbarMode) {
     switch (taskbarMode) {
-        case 1:
+        case TaskbarMode::NetworkOnly:
             return kNetworkLogicalWidth;
-        case 2:
+        case TaskbarMode::HardwareOnly:
             return kHardwareLogicalWidth;
         default:
             return kAllLogicalWidth;
@@ -493,11 +471,13 @@ void TaskbarBar::Refresh() {
 }
 
 void TaskbarBar::Update(const Snapshot& snapshot, bool paused, const SampleHistory& history,
-                        const UiSettings& settings, bool lightTheme) {
+                        const UiSettings& settings, const HardwareInfo* hardware,
+                        bool lightTheme) {
     snapshot_ = snapshot;
     paused_ = paused;
     history_ = &history;
     settings_ = settings;
+    hardware_ = hardware;
     lightTheme_ = lightTheme;
     Refresh();
 }
@@ -741,7 +721,7 @@ void TaskbarBar::PaintBar(HWND window, HDC targetDc) {
                     graphics.SetPageUnit(UnitPixel);
                     paint::BeginGdiMaskTextPass(static_cast<float>(bar->dpi) / 96.0f);
                     DrawContent(graphics, width, height, bar->horizontal, paused_, bar->dpi,
-                                snapshot_, *history_, settings_, lightTheme_, true);
+                                snapshot_, *history_, settings_, hardware_, lightTheme_, true);
                     graphics.Flush();
                 }
                 paint::FlushGdiMaskTextPass(bits, width, height);
@@ -776,7 +756,7 @@ void TaskbarBar::PaintBar(HWND window, HDC targetDc) {
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
     graphics.SetPageUnit(UnitPixel);
     DrawContent(graphics, width, height, bar->horizontal, paused_, bar->dpi, snapshot_, *history_,
-                settings_, lightTheme_, false);
+                settings_, hardware_, lightTheme_, false);
 }
 
 // Design-verification helper for the offline preview harness. It uses the
@@ -784,7 +764,8 @@ void TaskbarBar::PaintBar(HWND window, HDC targetDc) {
 // explicitly supplied Graphics/DPI. Not called by the application.
 void PaintTaskbarForPreview(Gdiplus::Graphics& graphics, int pixelWidth, int pixelHeight, UINT dpi,
                             const Snapshot& snapshot, const SampleHistory& history,
-                            const UiSettings& settings, bool lightTheme, bool paused) {
+                            const UiSettings& settings, bool lightTheme, bool paused,
+                            const HardwareInfo* hardware = nullptr) {
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
     graphics.SetPageUnit(UnitPixel);
@@ -798,7 +779,7 @@ void PaintTaskbarForPreview(Gdiplus::Graphics& graphics, int pixelWidth, int pix
         preview.SetPageUnit(UnitPixel);
         paint::BeginGdiMaskTextPass(static_cast<float>(dpi) / 96.0f);
         DrawContent(preview, pixelWidth, pixelHeight, true, paused, dpi, snapshot, history,
-                    settings, lightTheme, true);
+                    settings, hardware, lightTheme, true);
         preview.Flush();
     }
     paint::FlushGdiMaskTextPass(bits.data(), pixelWidth, pixelHeight);

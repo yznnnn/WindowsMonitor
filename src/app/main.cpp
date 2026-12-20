@@ -1,5 +1,5 @@
 #include "app/app.h"
-#include "app/win32_utils.h"
+#include "platform/win32_utils.h"
 #include "core/temperature_payload.h"
 #include "wm_version.h"
 

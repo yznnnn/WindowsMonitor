@@ -1,11 +1,12 @@
-#include "app/flyout.h"
+#include "ui/flyout.h"
 
-#include "app/theme.h"
-#include "app/ui_actions.h"
-#include "app/ui_data.h"
-#include "app/ui_fonts.h"
-#include "app/ui_paint.h"
-#include "app/win32_utils.h"
+#include "ui/theme.h"
+#include "ui/ui_actions.h"
+#include "core/view_model.h"
+#include "core/format.h"
+#include "ui/ui_fonts.h"
+#include "ui/ui_paint.h"
+#include "platform/win32_utils.h"
 #include "core/hardware_info.h"
 #include "wm_version.h"
 
@@ -203,6 +204,7 @@ struct RenderContext {
     const Snapshot& snap;
     const SampleHistory& history;
     const UiSettings& settings;
+    const HardwareInfo* hardware = nullptr;
     bool paused = false;
     bool light = true;
     int detailGpu = 0;
@@ -236,27 +238,6 @@ void DrawSeparator(Graphics& g, float x1, float y1, float x2, float y2, const Co
     g.DrawLine(&pen, x1, y1, x2, y2);
 }
 
-std::wstring FormatFixed(double value, int decimals) {
-    wchar_t buffer[64]{};
-    if (decimals == 0) {
-        StringCchPrintfW(buffer, _countof(buffer), L"%.0f", value);
-    } else if (decimals == 2) {
-        StringCchPrintfW(buffer, _countof(buffer), L"%.2f", value);
-    } else {
-        StringCchPrintfW(buffer, _countof(buffer), L"%.1f", value);
-    }
-    return buffer;
-}
-
-double MemoryPercentValue(const Snapshot& snapshot) {
-    if (!snapshot.memory.valid || snapshot.memory.totalBytes == 0) {
-        return 0.0;
-    }
-    return std::clamp(ComputeMemoryUsagePercent(snapshot.memory.totalBytes,
-                                                snapshot.memory.availableBytes),
-                      0.0, 100.0);
-}
-
 std::wstring FormatUsedMemoryLine(const Snapshot& snapshot) {
     if (!snapshot.memory.valid) {
         return L"采样中…";
@@ -266,17 +247,6 @@ std::wstring FormatUsedMemoryLine(const Snapshot& snapshot) {
     wchar_t buffer[96]{};
     StringCchPrintfW(buffer, _countof(buffer), L"已用 %.1f / %.1f GB", used, total);
     return buffer;
-}
-
-void SplitNumberUnit(const std::wstring& text, std::wstring& number, std::wstring& unit) {
-    const std::size_t space = text.rfind(L' ');
-    if (space == std::wstring::npos) {
-        number = text;
-        unit.clear();
-        return;
-    }
-    number = text.substr(0, space);
-    unit = text.substr(space + 1);
 }
 
 std::wstring JoinStrings(const std::vector<std::wstring>& values, const wchar_t* separator) {
@@ -417,18 +387,18 @@ void DrawTopCard(RenderContext& c, bool cpu, float ox, float oy) {
             showPercent = true;
         }
         DrawPercentGroup(c, 16.0f, 74.0f, number, showPercent, false);
-        const ThermalState thermal = ResolveCpuThermal(c.snap);
+        const ThermalState thermal = ResolveCpuThermal(c.snap, c.hardware);
         DrawTemperatureInline(c, thermal, 164.0f, 175.0f, 71.0f);
-        const HardwareInfo& hardware = GetHardwareInfo();
-        const std::wstring model =
-            hardware.cpu.name.empty() ? L"CPU 型号不可用" : hardware.cpu.name;
+        const std::wstring model = c.hardware != nullptr && !c.hardware->cpu.name.empty()
+                                       ? c.hardware->cpu.name
+                                       : L"CPU 型号不可用";
         paint::DrawTextAt(g, paint::Ellipsize(g, model, f.model, 198.0f), f.model, p.mid, 17.0f,
                           97.0f);
     } else {
         std::wstring number = L"—";
         bool showPercent = false;
-        if (c.snap.memory.valid && c.snap.memory.totalBytes > 0) {
-            number = FormatFixed(MemoryPercentValue(c.snap), 1);
+        if (const auto memoryPercent = MemoryUsagePercent(c.snap)) {
+            number = FormatFixed(*memoryPercent, 1);
             showPercent = true;
         }
         DrawPercentGroup(c, 16.0f, 74.0f, number, showPercent, false);
@@ -461,7 +431,7 @@ void DrawVramValue(RenderContext& c, const GpuAdapterSample& gpu, float x, float
     std::wstring usedText = FormatBytes(gpu.dedicatedUsageBytes, 1);
     std::wstring usedNumber;
     std::wstring usedUnit;
-    SplitNumberUnit(usedText, usedNumber, usedUnit);
+    SplitValueUnit(usedText, usedNumber, usedUnit);
     paint::DrawTextAt(c.g, usedNumber, f.fieldValue, p.white, x, baseline);
     float cursor = x + paint::MeasureText(c.g, usedNumber, f.fieldValue);
     if (!usedUnit.empty()) {
@@ -563,9 +533,9 @@ void DrawRateColumn(RenderContext& c, bool download, float x, float top) {
     std::wstring number = L"—";
     std::wstring unit;
     if (valid) {
-        SplitNumberUnit(FormatByteRate(download ? network->receiveBytesPerSecond
-                                                : network->transmitBytesPerSecond),
-                        number, unit);
+        SplitValueUnit(FormatByteRate(download ? network->receiveBytesPerSecond
+                                               : network->transmitBytesPerSecond),
+                       number, unit);
     }
     paint::DrawTextAt(g, number, f.netValue, p.white, x, top + 84.0f);
     if (!unit.empty()) {
@@ -737,25 +707,6 @@ std::wstring PercentStat(bool valid, double value, int decimals) {
     return FormatFixed(value, decimals) + L"%";
 }
 
-struct PrimaryRate {
-    bool valid = false;
-    double receive = 0.0;
-    double transmit = 0.0;
-};
-
-PrimaryRate PrimaryNetworkRate(const Snapshot& snapshot) {
-    PrimaryRate rate;
-    const NetworkInterfaceSample* network = PrimaryNetwork(snapshot);
-    if (network != nullptr && network->connected && network->ratesValid &&
-        std::isfinite(network->receiveBytesPerSecond) &&
-        std::isfinite(network->transmitBytesPerSecond)) {
-        rate.valid = true;
-        rate.receive = network->receiveBytesPerSecond;
-        rate.transmit = network->transmitBytesPerSecond;
-    }
-    return rate;
-}
-
 void DrawCpuDetail(RenderContext& c) {
     Graphics& g = c.g;
     UiFonts& f = c.fonts;
@@ -765,15 +716,17 @@ void DrawCpuDetail(RenderContext& c) {
                   PercentStat(c.snap.cpu.valid, c.snap.cpu.percent, 1), p.cpu,
                   c.history.Series(HistorySeries::Cpu, 0, range), 100.0, L"100%");
 
-    const HardwareInfo& hardware = GetHardwareInfo();
-    std::wstring cpuName = hardware.cpu.name;
-    if (cpuName.empty()) {
-        cpuName = hardware.cpu.fullName;
+    std::wstring cpuName;
+    if (c.hardware != nullptr) {
+        cpuName = c.hardware->cpu.name;
+        if (cpuName.empty()) {
+            cpuName = c.hardware->cpu.fullName;
+        }
     }
     if (cpuName.empty()) {
         cpuName = L"不可用";
     }
-    const ThermalState thermal = ResolveCpuThermal(c.snap);
+    const ThermalState thermal = ResolveCpuThermal(c.snap, c.hardware);
     std::vector<InfoRow> rows;
     rows.push_back({L"处理器", cpuName, p.white});
     if (thermal.hasReading) {
@@ -834,8 +787,9 @@ void DrawRamDetail(RenderContext& c) {
     UiFonts& f = c.fonts;
     const Palette& p = c.p;
     const double range = static_cast<double>(c.settings.panelHistorySec);
-    const bool valid = c.snap.memory.valid && c.snap.memory.totalBytes > 0;
-    const double percent = MemoryPercentValue(c.snap);
+    const auto memoryPercent = MemoryUsagePercent(c.snap);
+    const bool valid = memoryPercent.has_value();
+    const double percent = memoryPercent.value_or(0.0);
     DrawGraphCard(c, 60.0f, 180.0f, L"内存占用率", PercentStat(valid, percent, 1), p.ram,
                   c.history.Series(HistorySeries::Memory, 0, range), 100.0, L"100%");
     DrawSection(c, 273.0f, L"物理内存",
@@ -861,9 +815,8 @@ void DrawRamDetail(RenderContext& c) {
 
     DrawSection(c, 419.0f, L"设备信息", L"");
     std::vector<InfoRow> rows;
-    const HardwareInfo& hardware = GetHardwareInfo();
-    if (!hardware.systemModel.empty()) {
-        rows.push_back({L"设备型号", hardware.systemModel, p.white});
+    if (c.hardware != nullptr && !c.hardware->systemModel.empty()) {
+        rows.push_back({L"设备型号", c.hardware->systemModel, p.white});
     }
     rows.push_back({L"总容量", valid ? FormatBytes(c.snap.memory.totalBytes, 1) : L"不可用",
                     valid ? p.white : p.muted});
@@ -1005,7 +958,7 @@ void DrawNetworkDetail(RenderContext& c) {
     const std::vector<NetworkAdapterCard> cards = BuildNetworkAdapterCards(c.snap);
     const float contentBottom = NetworkCardsBottom(cards);
     const double range = static_cast<double>(c.settings.panelHistorySec);
-    const PrimaryRate rate = PrimaryNetworkRate(c.snap);
+    const NetworkRateSummary rate = PrimaryNetworkRate(c.snap);
 
     // The adapter list can be much taller than the 608 DIP detail panel. Keep
     // the header fixed and scroll the entire content area (graphs included).
@@ -1017,11 +970,11 @@ void DrawNetworkDetail(RenderContext& c) {
     g.TranslateTransform(0.0f, -c.networkScroll);
 
     DrawGraphCard(c, 60.0f, 138.0f, L"下载",
-                  rate.valid ? FormatByteRate(rate.receive) : L"—", p.down,
+                  rate.valid ? FormatByteRate(rate.receiveBytesPerSecond) : L"—", p.down,
                   c.history.Series(HistorySeries::Download, 0, range), kDownloadSparkMax,
                   L"3 MB/s");
     DrawGraphCard(c, 208.0f, 138.0f, L"上传",
-                  rate.valid ? FormatByteRate(rate.transmit) : L"—", p.up,
+                  rate.valid ? FormatByteRate(rate.transmitBytesPerSecond) : L"—", p.up,
                   c.history.Series(HistorySeries::Upload, 0, range), kUploadSparkMax,
                   L"256 KB/s");
     int connectedCount = 0;
@@ -1202,7 +1155,8 @@ void DrawSettingsDetail(RenderContext& c) {
         int command;
     } rows[] = {
         {L"主题", &themeLabels, c.light ? 1 : 0, kHitOptionTheme},
-        {L"任务栏显示", &modeLabels, c.settings.taskbarMode, kHitOptionTaskbarMode},
+        {L"任务栏显示", &modeLabels, static_cast<int>(c.settings.taskbarMode),
+         kHitOptionTaskbarMode},
         {L"任务栏 GPU", &gpuLabels, gpuSelected, kHitOptionTaskbarGpu},
         {L"刷新间隔", &intervalLabels, c.settings.intervalMs == 2000 ? 1 : 0,
          kHitOptionInterval},
@@ -1299,8 +1253,8 @@ void Flyout::ApplyLayout(bool reposition) {
 }
 
 void Flyout::Show(const Snapshot& snapshot, bool paused, const SampleHistory& history,
-                  const UiSettings& settings, bool lightTheme, const RECT& anchor,
-                  bool anchorValid, bool openSettings) {
+                  const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme,
+                  const RECT& anchor, bool anchorValid, bool openSettings) {
     if (!EnsureCreated()) {
         return;
     }
@@ -1308,6 +1262,7 @@ void Flyout::Show(const Snapshot& snapshot, bool paused, const SampleHistory& hi
     paused_ = paused;
     history_ = &history;
     settings_ = settings;
+    hardware_ = hardware;
     lightTheme_ = lightTheme;
     anchor_ = anchor;
     anchorValid_ = anchorValid;
@@ -1346,11 +1301,12 @@ void Flyout::Hide() {
 }
 
 void Flyout::Update(const Snapshot& snapshot, bool paused, const SampleHistory& history,
-                    const UiSettings& settings, bool lightTheme) {
+                    const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme) {
     snapshot_ = snapshot;
     paused_ = paused;
     history_ = &history;
     settings_ = settings;
+    hardware_ = hardware;
     lightTheme_ = lightTheme;
     if (!snapshot.gpus.empty()) {
         gpuRowSlots_ = snapshot.gpus.size();
@@ -1839,6 +1795,7 @@ void Flyout::Paint(HDC dc) {
                           snapshot_,
                           history_ != nullptr ? *history_ : kEmptyHistory,
                           settings_,
+                          hardware_,
                           paused_,
                           lightTheme_,
                           detailGpu_,

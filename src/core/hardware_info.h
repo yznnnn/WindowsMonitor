@@ -1,13 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace wm {
 
-// Static hardware inventory used only by the flyout's hover details.  It is
-// collected once (WMI is never polled at the 1 Hz sampling cadence).
+// Static hardware inventory shared by the flyout's details and the CPU thermal
+// limit lookup. It is collected once (WMI is never polled at the 1 Hz cadence).
 struct CpuHardwareInfo {
     std::wstring name;      // short display name, e.g. "Intel Core i9-13900HX"
     std::wstring fullName;  // e.g. "13th Gen Intel Core i9-13900HX"
@@ -46,11 +47,30 @@ struct HardwareInfo {
     std::wstring systemModel;
 };
 
-const HardwareInfo& GetHardwareInfo();
-// Non-blocking variant: returns nullptr until the background inventory has
-// finished. The taskbar uses it so a cold WMI query never stalls its paint.
-const HardwareInfo* TryGetHardwareInfo();
-void WarmHardwareInfo();
-void WarmHardwareInfoInBackground();
+// Publishes the one-shot background WMI inventory. App creates and owns the
+// service; views receive the published read-only value as an input instead of
+// querying it while painting. The worker shares its state with this object so
+// shutdown never has to wait for a potentially blocked WMI provider.
+class HardwareInventory {
+public:
+    HardwareInventory();
+    ~HardwareInventory();
+
+    HardwareInventory(const HardwareInventory&) = delete;
+    HardwareInventory& operator=(const HardwareInventory&) = delete;
+
+    // Starts the single collection worker. Returns false if it was already
+    // started or if the worker thread could not be created.
+    bool Start();
+
+    // Never queries WMI and returns nullptr until the worker has published a
+    // result. The returned pointer remains valid for this object's lifetime.
+    const HardwareInfo* TryGet() const;
+
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+    bool started_ = false;
+};
 
 }  // namespace wm

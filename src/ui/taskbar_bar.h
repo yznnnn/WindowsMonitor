@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app/settings.h"
+#include "core/app_settings.h"
 #include "core/history.h"
 #include "core/metrics.h"
 
@@ -9,6 +9,8 @@
 #include <vector>
 
 namespace wm {
+
+struct HardwareInfo;
 
 // Transparent D2 pulse readout attached to every Windows taskbar. One layered
 // child window is kept per Shell_TrayWnd / Shell_SecondaryTrayWnd. The view is
@@ -28,12 +30,12 @@ public:
     TaskbarBar& operator=(const TaskbarBar&) = delete;
 
     void Update(const Snapshot& snapshot, bool paused, const SampleHistory& history,
-                const UiSettings& settings, bool lightTheme);
+                const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme);
     void Refresh();
     void Hide();
     bool IsVisible() const;
 
-    static int ModeLogicalWidth(int taskbarMode);
+    static int ModeLogicalWidth(TaskbarMode taskbarMode);
 
 private:
     struct Bar {
@@ -63,6 +65,7 @@ private:
     Snapshot snapshot_{};
     UiSettings settings_{};
     const SampleHistory* history_ = nullptr;
+    const HardwareInfo* hardware_ = nullptr;
     bool paused_ = false;
     bool lightTheme_ = true;
     bool classRegistered_ = false;

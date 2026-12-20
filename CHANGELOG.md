@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 变更
+
+- 按 `docs/ui` 的 D2 脉冲设计重做界面：512×608 DIP 主面板（CPU / 内存并排、GPU 虚线组卡、网络卡、自身开销页脚）；点击卡片进入 CPU 逐核、内存、GPU、网络、自身开销详情，左上返回 / Esc 返回上层，`显示设置`页可切换主题、任务栏显示、任务栏 GPU、刷新间隔和曲线时间范围。
+- 重新实现 Dracula 暗色与蓝白浅色两套主题，直接使用设计交付的 `DraculaPalette.hpp` / `BlueWhitePalette.hpp`；系统应用主题默认跟随 Windows，设置中可手动固定。新增 `ui_paint` 的 GDI+ 圆角卡片、线性图标、按字体基线排版、渐变趋势线和 D2 徽标；内嵌设计交付的 D2 主图标与深浅任务栏托盘图标。
+- 任务栏监控条改为 D2 脉冲：全部指标 306×44 / 仅网速 92×44 / 仅硬件 204×44 DIP，透明无底板；CPU / GPU 双行含 15 点趋势和右对齐占用率、温度，内存 254° 圆弧表盘，下载/上传速率；支持面板主题独立的系统任务栏深浅色。左键切换主面板，右键直接进入显示设置。
+- 新增 `core/history` 时间戳历史：1 秒 / 2 秒采样共用按真实 QPC 时间计算的时间窗，GPU 按 LUID 分开存历史，无效数据断线；任务栏固定近 30 秒（前 14 个 2 秒桶取峰值、最后一点为最新值），面板可选 30 / 60 秒。
+- 新增 `core/thermal` 温度余量分档：以各传感器的有效参考上限计算 >30 / 15–30 / 5–15 / ≤5°C 四档颜色；CPU 仅对已知型号给参考上限（如 i9-13900HX 100°C），NVIDIA GPU 从 NVML 读取核心 slow-down 温度阈值；缺读数首页隐藏温度、任务栏显示 `—`，缺上限保留中性读数。加入 `GpuAdapterSample::temperatureLimitC`。
+- 新增 `core/hardware_info` 并补充设备型号：一次性读取 CPU 拓扑与缓存、内存模组（SMBIOS Type 17）、显卡驱动日期/PCI ID 和 `Win32_ComputerSystem` 设备型号，后台线程缓存；任务栏通过 `TryGetHardwareInfo` 非阻塞读取 CPU 参考上限。内存详情显示设备型号与总容量。
+- 显示设置和主题偏好持久化到 `HKCU\Software\WindowsMonitor`（ThemePreference、TaskbarMode、TaskbarGpu、SampleIntervalMs、PanelHistorySec）；采样线程支持运行时修改 1 / 2 秒间隔。
+- 内嵌 Inter v4.1（Regular 400 / Bold 700）与 Noto Sans SC v2.004（Regular 400 / Bold 700）字形子集：包含界面用到的 162 个汉字，另按 Jun Da 常用字频率补充 1000 个新汉字及 ASCII/标点，字体资源约 0.99 MB。首次使用解包到 `%LOCALAPPDATA%\WindowsMonitor\fonts`，缺失时回退 Segoe UI / Microsoft YaHei UI。
+
 ## [0.2.2] - 2026-12-20
 
 ### 修复

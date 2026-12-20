@@ -1,0 +1,134 @@
+#include "app/ui_data.h"
+
+#include "core/hardware_info.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cwctype>
+
+namespace wm {
+namespace {
+
+std::wstring NormalizedKey(std::wstring text) {
+    std::wstring result;
+    for (const wchar_t ch : text) {
+        if (std::iswalnum(static_cast<wint_t>(ch)) != 0) {
+            result.push_back(static_cast<wchar_t>(std::towlower(static_cast<wint_t>(ch))));
+        }
+    }
+    return result;
+}
+
+bool HardwareNamesMatch(const std::wstring& first, const std::wstring& second) {
+    const std::wstring a = NormalizedKey(first);
+    const std::wstring b = NormalizedKey(second);
+    if (a.empty() || b.empty()) {
+        return false;
+    }
+    return a == b || a.find(b) != std::wstring::npos || b.find(a) != std::wstring::npos;
+}
+
+bool ContainsIgnoreCase(const std::wstring& text, const wchar_t* needle) {
+    return NormalizedKey(text).find(NormalizedKey(needle)) != std::wstring::npos;
+}
+
+}  // namespace
+
+ThermalState ResolveCpuThermal(const Snapshot& snapshot) {
+    ThermalState state;
+    const TemperatureReading* selected = nullptr;
+    for (const TemperatureReading& reading : snapshot.temperatures) {
+        if (_wcsicmp(reading.category.c_str(), L"cpu") != 0) {
+            continue;
+        }
+        if (selected == nullptr) {
+            selected = &reading;
+        }
+        if (ContainsIgnoreCase(reading.sensor, L"package")) {
+            selected = &reading;
+            break;
+        }
+    }
+    if (selected != nullptr && std::isfinite(selected->celsius)) {
+        state.hasReading = true;
+        state.celsius = selected->celsius;
+        state.sensor = selected->sensor;
+    }
+
+    if (const HardwareInfo* hardware = TryGetHardwareInfo()) {
+        state.limitC = CpuReferenceTemperatureC(hardware->cpu.fullName);
+        if (!state.limitC) {
+            state.limitC = CpuReferenceTemperatureC(hardware->cpu.name);
+        }
+    }
+    state.band = ClassifyThermal(state.hasReading ? std::optional<double>(state.celsius) : std::nullopt,
+                                 state.limitC);
+    return state;
+}
+
+ThermalState ResolveGpuThermal(const Snapshot& snapshot, std::size_t gpuIndex) {
+    ThermalState state;
+    if (gpuIndex >= snapshot.gpus.size()) {
+        return state;
+    }
+    const GpuAdapterSample& gpu = snapshot.gpus[gpuIndex];
+    const TemperatureReading* selected = nullptr;
+    for (const TemperatureReading& reading : snapshot.temperatures) {
+        if (_wcsicmp(reading.category.c_str(), L"gpu") != 0) {
+            continue;
+        }
+        if (!HardwareNamesMatch(reading.hardware, gpu.name)) {
+            continue;
+        }
+        if (selected == nullptr) {
+            selected = &reading;
+        }
+        if (ContainsIgnoreCase(reading.sensor, L"core") &&
+            !ContainsIgnoreCase(reading.sensor, L"hot")) {
+            selected = &reading;
+            break;
+        }
+    }
+    if (selected != nullptr && std::isfinite(selected->celsius)) {
+        state.hasReading = true;
+        state.celsius = selected->celsius;
+        state.sensor = selected->sensor;
+    }
+    if (gpu.temperatureLimitC > 0) {
+        state.limitC = static_cast<double>(gpu.temperatureLimitC);
+    }
+    state.band = ClassifyThermal(state.hasReading ? std::optional<double>(state.celsius) : std::nullopt,
+                                 state.limitC);
+    return state;
+}
+
+std::wstring ThermalUnavailableReason(const Snapshot& snapshot) {
+    if (!snapshot.temperatureEnabled) {
+        return L"温度监控未启用";
+    }
+    if (!snapshot.temperatureConnected) {
+        return snapshot.temperatureStatus.empty() ? L"温度辅助进程未连接" : snapshot.temperatureStatus;
+    }
+    if (!snapshot.temperatureStatus.empty() && snapshot.temperatures.empty()) {
+        return snapshot.temperatureStatus;
+    }
+    return L"暂无读数";
+}
+
+const NetworkInterfaceSample* PrimaryNetwork(const Snapshot& snapshot) {
+    return SelectPrimaryNetwork(snapshot.networks);
+}
+
+bool IsIntegratedGpu(const GpuAdapterSample& gpu) {
+    if (gpu.vendorId == 0x8086) {
+        return true;
+    }
+    const std::wstring key = NormalizedKey(gpu.name);
+    return key.find(L"uhdgraphics") != std::wstring::npos ||
+           key.find(L"irisgraphics") != std::wstring::npos ||
+           key.find(L"irisxe") != std::wstring::npos ||
+           key.find(L"amdradeongraphics") != std::wstring::npos ||
+           key.find(L"radeonvega") != std::wstring::npos;
+}
+
+}  // namespace wm

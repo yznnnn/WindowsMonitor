@@ -10,6 +10,10 @@
 namespace wm {
 namespace {
 
+constexpr int kAppIconResource = 101;
+constexpr int kTrayDarkResource = 102;
+constexpr int kTrayLightResource = 103;
+
 HICON FallbackIcon() {
     const HICON systemIcon = LoadIconW(nullptr, IDI_APPLICATION);
     return systemIcon != nullptr ? CopyIcon(systemIcon) : nullptr;
@@ -17,55 +21,22 @@ HICON FallbackIcon() {
 
 }  // namespace
 
-HICON CreateCpuIcon(int size, double percent, bool valid) {
+HICON LoadBrandResource(int resourceId, int size) {
     if (size < 8) {
         size = 8;
     }
+    HICON icon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),
+                                               MAKEINTRESOURCEW(resourceId), IMAGE_ICON, size,
+                                               size, LR_DEFAULTCOLOR));
+    return icon != nullptr ? icon : FallbackIcon();
+}
 
-    Gdiplus::Bitmap bitmap(size, size, PixelFormat32bppARGB);
-    if (bitmap.GetLastStatus() != Gdiplus::Ok) {
-        return FallbackIcon();
-    }
+HICON LoadAppBrandIcon(int size) {
+    return LoadBrandResource(kAppIconResource, size);
+}
 
-    Gdiplus::Graphics graphics(&bitmap);
-    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
-
-    const float inset = std::max(1.0f, static_cast<float>(size) * 0.12f);
-    const float thickness = std::max(2.0f, static_cast<float>(size) * 0.16f);
-    const Gdiplus::RectF ring(inset, inset, static_cast<float>(size) - inset * 2.0f,
-                              static_cast<float>(size) - inset * 2.0f);
-
-    Gdiplus::Pen backgroundPen(Gdiplus::Color(145, 190, 195, 205), thickness);
-    backgroundPen.SetStartCap(Gdiplus::LineCapRound);
-    backgroundPen.SetEndCap(Gdiplus::LineCapRound);
-    graphics.DrawEllipse(&backgroundPen, ring);
-
-    if (valid) {
-        const double clamped = std::clamp(percent, 0.0, 100.0);
-        Gdiplus::Color accent(255, 75, 200, 120);
-        if (clamped >= 85.0) {
-            accent = Gdiplus::Color(255, 238, 95, 95);
-        } else if (clamped >= 60.0) {
-            accent = Gdiplus::Color(255, 245, 180, 60);
-        }
-
-        Gdiplus::Pen arcPen(accent, thickness);
-        arcPen.SetStartCap(Gdiplus::LineCapRound);
-        arcPen.SetEndCap(Gdiplus::LineCapRound);
-        const float sweep = static_cast<float>(clamped * 3.6);
-        if (sweep >= 359.9f) {
-            graphics.DrawEllipse(&arcPen, ring);
-        } else if (sweep > 0.5f) {
-            graphics.DrawArc(&arcPen, ring, -90.0f, sweep);
-        }
-    }
-
-    HICON icon = nullptr;
-    if (bitmap.GetHICON(&icon) != Gdiplus::Ok || icon == nullptr) {
-        return FallbackIcon();
-    }
-    return icon;
+HICON LoadTrayBrandIcon(bool lightTaskbar, int size) {
+    return LoadBrandResource(lightTaskbar ? kTrayLightResource : kTrayDarkResource, size);
 }
 
 TrayIcon::TrayIcon(HWND window, UINT callbackMessage, UINT iconId)
@@ -101,7 +72,7 @@ bool TrayIcon::Notify(DWORD message, DWORD flags) {
 
 bool TrayIcon::Add() {
     if (icon_ == nullptr) {
-        icon_ = CreateCpuIcon(GetSystemMetrics(SM_CXSMICON), 0.0, false);
+        icon_ = LoadTrayBrandIcon(true, GetSystemMetrics(SM_CXSMICON));
     }
     if (icon_ == nullptr) {
         return false;

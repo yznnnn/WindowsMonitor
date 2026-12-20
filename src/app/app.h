@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/settings.h"
+#include "core/history.h"
 #include "core/metrics.h"
 
 #include <windows.h>
@@ -44,7 +46,7 @@ private:
     void OnSnapshot();
     void UpdateTray(bool forceIcon);
     void UpdateTrayIcon(bool force);
-    void ShowFlyout(const RECT* anchorOverride = nullptr);
+    void ShowFlyout(const RECT* anchorOverride = nullptr, bool openSettings = false);
     void ShowContextMenu();
     void HandleMenuCommand(UINT command);
     void SetPaused(bool paused);
@@ -54,6 +56,9 @@ private:
     void SetTemperatureEnabled(bool enabled);
     void RestartTemperature(bool elevate);
     void RefreshTemperatureState();
+    void RefreshThemeFromSystem(bool force);
+    void HandleUiAction(int action, int value);
+    void RefreshFlyout();
     RECT GetTrayAnchor(bool& anchorValid) const;
     std::wstring MakeTooltip() const;
 
@@ -74,12 +79,17 @@ private:
     bool gdiplusStarted_ = false;
 
     Snapshot latest_{};
+    SampleHistory history_;
+    UiSettings uiSettings_{};
+    bool lightPanelTheme_ = true;
+    bool lightTaskbarTheme_ = true;
+    bool trayIconInitialized_ = false;
+    bool trayIconLight_ = true;
     bool hasSnapshot_ = false;
     bool paused_ = false;
     bool miniBarEnabled_ = false;
     bool taskbarBarEnabled_ = true;
     bool temperatureEnabled_ = false;
-    int lastIconBucket_ = -1;
 };
 
 }  // namespace wm

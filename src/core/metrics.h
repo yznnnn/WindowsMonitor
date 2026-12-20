@@ -49,12 +49,27 @@ struct GpuAdapterSample {
     // "12.6". Empty for other vendors and when NVML is unavailable.
     std::wstring cudaVersion;
     std::uint32_t vendorId = 0;
+    std::uint32_t deviceId = 0;
+    std::uint32_t subsystemId = 0;
     std::uint32_t luidHigh = 0;
     std::uint32_t luidLow = 0;
     double utilizationPercent = 0.0;
     std::uint64_t dedicatedUsageBytes = 0;
     std::uint64_t sharedUsageBytes = 0;
     std::uint64_t dedicatedVideoMemoryBytes = 0;
+    // Optional per-GPU detail, collected on demand with the rest of the
+    // expensive GPU metrics. Nothing here is required for the main gauges.
+    std::wstring pciBusId;
+    bool hasClockInfo = false;
+    unsigned graphicsClockMhz = 0;
+    unsigned memoryClockMhz = 0;
+    bool hasPowerInfo = false;
+    unsigned powerMilliwatts = 0;
+    // Reference limit for the GPU core temperature. Populated from NVML's
+    // slowdown threshold for NVIDIA adapters; zero means no trustworthy limit
+    // is available (the UI then keeps the reading neutral rather than
+    // inventing a universal value).
+    int temperatureLimitC = 0;
 };
 
 struct NetworkInterfaceSample {
@@ -125,5 +140,12 @@ bool ComputeNetworkRate(std::uint64_t previousReceive, std::uint64_t previousTra
 // whole-machine speed shown in the taskbar; disconnected adapters and adapters
 // still waiting for a baseline are excluded.
 NetworkRateSummary AggregateNetworkRates(const std::vector<NetworkInterfaceSample>& networks);
+
+// Picks the adapter used by the home network card and its trend lines. The
+// address, status, rate and history all come from this same adapter. Prefers
+// connected physical adapters with a valid rate, then connected adapters,
+// then falls back to the first entry (which may be disconnected).
+const NetworkInterfaceSample* SelectPrimaryNetwork(
+    const std::vector<NetworkInterfaceSample>& networks);
 
 }  // namespace wm

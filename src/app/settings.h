@@ -1,5 +1,7 @@
 #pragma once
 
+#include <windows.h>
+
 namespace wm {
 
 struct MiniBarSettings {
@@ -19,5 +21,26 @@ void SaveTemperatureEnabled(bool enabled);
 // can turn it off from the tray menu; that choice is persisted here.
 bool LoadTaskbarBarEnabled();
 void SaveTaskbarBarEnabled(bool enabled);
+
+// User-visible display options from the flyout's "显示设置" page.
+struct UiSettings {
+    // 0 = follow Windows app theme, 1 = light (Blue White), 2 = dark (Dracula).
+    int themePreference = 0;
+    // 0 = all metrics, 1 = network only, 2 = hardware only.
+    int taskbarMode = 0;
+    // Index into Snapshot::gpus for the taskbar's GPU row.
+    int taskbarGpu = 0;
+    // 1000 or 2000 milliseconds.
+    int intervalMs = 1000;
+    // 30 or 60 seconds for the main panel trend lines.
+    int panelHistorySec = 60;
+};
+
+UiSettings LoadUiSettings();
+void SaveUiSettings(const UiSettings& settings);
+void SaveUiSettingValue(const wchar_t* name, int value);
+// Reads the user's Windows app/taskbar colour preference from the registry.
+bool IsSystemLightTheme(bool appsTheme);
+bool ResolvePanelLightTheme(const UiSettings& settings);
 
 }  // namespace wm

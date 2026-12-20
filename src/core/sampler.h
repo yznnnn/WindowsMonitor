@@ -30,6 +30,11 @@ public:
     void SetSessionSuspended(bool suspended);
     void SetDetailsActive(bool active);
     void SetNetworkActive(bool active);
+    // Wait between samples. The change is applied immediately by restarting
+    // the waitable timer; the timestamped history still measures real elapsed
+    // time rather than counting samples.
+    void SetIntervalMs(int intervalMs);
+    int IntervalMs() const;
 
     Snapshot Latest() const;
 
@@ -59,6 +64,7 @@ private:
     std::atomic_bool sessionSuspended_{false};
     std::atomic_bool detailsActive_{false};
     std::atomic_bool networkActive_{false};
+    std::atomic<int> intervalMs_{1000};
     DetailsCollector details_;
     NetworkCollector network_;
     mutable LatestValue<Snapshot> buffer_;

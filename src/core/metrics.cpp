@@ -80,4 +80,27 @@ NetworkRateSummary AggregateNetworkRates(const std::vector<NetworkInterfaceSampl
     return hardware.valid ? hardware : all;
 }
 
+const NetworkInterfaceSample* SelectPrimaryNetwork(
+    const std::vector<NetworkInterfaceSample>& networks) {
+    const NetworkInterfaceSample* best = nullptr;
+    int bestScore = -1;
+    for (const NetworkInterfaceSample& network : networks) {
+        int score = 0;
+        if (network.connected) {
+            score += 2;
+        }
+        if (network.hardware) {
+            score += 2;
+        }
+        if (network.ratesValid) {
+            score += 1;
+        }
+        if (score > bestScore) {
+            best = &network;
+            bestScore = score;
+        }
+    }
+    return best;
+}
+
 }  // namespace wm

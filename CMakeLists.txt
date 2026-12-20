@@ -91,13 +91,39 @@ set(WM_VERSION_RESOURCE "${WM_GENERATED_DIR}/windowsmonitor_version.rc")
 set_property(SOURCE "${WM_VERSION_RESOURCE}" APPEND PROPERTY
              OBJECT_DEPENDS "${WM_GENERATED_DIR}/WindowsMonitor.manifest")
 
+# D2 identity resources from the UI delivery: application icon and both
+# taskbar-theme tray icons. They are embedded so the single-file release keeps
+# working without the source tree.
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/WindowsMonitor.ico"
+     WM_ICON_APP)
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/Tray-Dark.ico"
+     WM_ICON_TRAY_DARK)
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/Tray-Light.ico"
+     WM_ICON_TRAY_LIGHT)
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Inter-Regular.ttf"
+     WM_FONT_INTER_REGULAR)
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Inter-Bold.ttf"
+     WM_FONT_INTER_BOLD)
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/NotoSansSC-Regular.ttf"
+     WM_FONT_NOTO_REGULAR)
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/NotoSansSC-Bold.ttf"
+     WM_FONT_NOTO_BOLD)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_assets.rc.in"
+               "${WM_GENERATED_DIR}/ui_assets.rc" @ONLY)
+set(WM_UI_RESOURCE "${WM_GENERATED_DIR}/ui_assets.rc")
+set_property(SOURCE "${WM_UI_RESOURCE}" APPEND PROPERTY OBJECT_DEPENDS
+             "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Inter-Regular.ttf;${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Inter-Bold.ttf;${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/NotoSansSC-Regular.ttf;${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/NotoSansSC-Bold.ttf")
+
 add_library(wm_core STATIC
   src/core/details.cpp
+  src/core/hardware_info.cpp
+  src/core/history.cpp
   src/core/metrics.cpp
   src/core/network.cpp
   src/core/sampler.cpp
   src/core/temperature_client.cpp
   src/core/temperature_payload.cpp
+  src/core/thermal.cpp
 )
 target_include_directories(wm_core PUBLIC src "${WM_GENERATED_DIR}")
 target_compile_definitions(wm_core PUBLIC
@@ -109,7 +135,7 @@ target_compile_definitions(wm_core PUBLIC
   _WIN32_WINNT=0x0A00
   PSAPI_VERSION=1
 )
-target_link_libraries(wm_core PUBLIC psapi pdh dxgi ole32 shell32 iphlpapi ws2_32 setupapi bcrypt)
+target_link_libraries(wm_core PUBLIC psapi pdh dxgi ole32 oleaut32 wbemuuid shell32 iphlpapi ws2_32 setupapi bcrypt)
 
 if(MSVC)
   target_compile_options(wm_core PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
@@ -128,9 +154,13 @@ add_executable(WindowsMonitor WIN32
   src/app/mini_bar.cpp
   src/app/taskbar_bar.cpp
   src/app/settings.cpp
+  src/app/ui_data.cpp
+  src/app/ui_fonts.cpp
+  src/app/ui_paint.cpp
   src/app/autostart.cpp
   src/app/win32_utils.cpp
   "${WM_VERSION_RESOURCE}"
+  "${WM_UI_RESOURCE}"
 )
 target_link_libraries(WindowsMonitor PRIVATE
   wm_core

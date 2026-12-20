@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/settings.h"
+#include "core/history.h"
 #include "core/metrics.h"
 
 #include <windows.h>
@@ -8,22 +10,30 @@
 
 namespace wm {
 
-// A compact network/CPU/memory readout attached to every Windows taskbar.
-// One transparent child window is kept for the primary taskbar and for each
-// Shell_SecondaryTrayWnd, so the readout follows every display's taskbar
-// without using a global hook or a topmost floating window.
+// Transparent D2 pulse readout attached to every Windows taskbar. One layered
+// child window is kept per Shell_TrayWnd / Shell_SecondaryTrayWnd. The view is
+// a pure projection of the shared snapshot + timestamped history: painting
+// never appends samples or queries hardware.
 class TaskbarBar {
 public:
+    static constexpr int kAllLogicalWidth = 306;
+    static constexpr int kNetworkLogicalWidth = 92;
+    static constexpr int kHardwareLogicalWidth = 204;
+    static constexpr int kLogicalHeight = 44;
+
     TaskbarBar(HINSTANCE instance, HWND owner, UINT clickMessage, UINT menuMessage);
     ~TaskbarBar();
 
     TaskbarBar(const TaskbarBar&) = delete;
     TaskbarBar& operator=(const TaskbarBar&) = delete;
 
-    void Update(const Snapshot& snapshot, bool paused);
+    void Update(const Snapshot& snapshot, bool paused, const SampleHistory& history,
+                const UiSettings& settings, bool lightTheme);
     void Refresh();
     void Hide();
     bool IsVisible() const;
+
+    static int ModeLogicalWidth(int taskbarMode);
 
 private:
     struct Bar {
@@ -51,7 +61,10 @@ private:
     UINT clickMessage_ = 0;
     UINT menuMessage_ = 0;
     Snapshot snapshot_{};
+    UiSettings settings_{};
+    const SampleHistory* history_ = nullptr;
     bool paused_ = false;
+    bool lightTheme_ = true;
     bool classRegistered_ = false;
     std::vector<Bar> bars_;
 };

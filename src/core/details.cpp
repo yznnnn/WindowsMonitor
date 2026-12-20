@@ -182,6 +182,16 @@ struct NvidiaDriverInfo {
     std::wstring cudaVersion;
 };
 
+struct NvmlPciInfo {
+    char busIdLegacy[16];
+    unsigned int domain;
+    unsigned int bus;
+    unsigned int device;
+    unsigned int pciDeviceId;
+    unsigned int pciSubSystemId;
+    char busId[32];
+};
+
 template <typename Function>
 Function LoadNvmlFunction(HMODULE module, const char* name) {
     const FARPROC address = GetProcAddress(module, name);
@@ -250,6 +260,130 @@ NvidiaDriverInfo ReadNvidiaDriverInfo() {
 
     FreeLibrary(module);
     return info;
+}
+
+void ReadNvidiaTelemetry(std::vector<GpuAdapterSample>& adapters) {
+    HMODULE module = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (module == nullptr) {
+        return;
+    }
+
+    using InitFunction = int (*)();
+    using ShutdownFunction = int (*)();
+    using GetCountFunction = int (*)(unsigned int*);
+    using GetHandleFunction = int (*)(unsigned int, void**);
+    using GetPciFunction = int (*)(void*, NvmlPciInfo*);
+    using GetClockFunction = int (*)(void*, int, unsigned int*);
+    using GetPowerFunction = int (*)(void*, unsigned int*);
+    using GetThresholdFunction = int (*)(void*, int, unsigned int*);
+
+    InitFunction init = LoadNvmlFunction<InitFunction>(module, "nvmlInit_v2");
+    if (init == nullptr) {
+        init = LoadNvmlFunction<InitFunction>(module, "nvmlInit");
+    }
+    const ShutdownFunction shutdown =
+        LoadNvmlFunction<ShutdownFunction>(module, "nvmlShutdown");
+    GetCountFunction getCount = LoadNvmlFunction<GetCountFunction>(module, "nvmlDeviceGetCount_v2");
+    if (getCount == nullptr) {
+        getCount = LoadNvmlFunction<GetCountFunction>(module, "nvmlDeviceGetCount");
+    }
+    GetHandleFunction getHandle =
+        LoadNvmlFunction<GetHandleFunction>(module, "nvmlDeviceGetHandleByIndex_v2");
+    if (getHandle == nullptr) {
+        getHandle = LoadNvmlFunction<GetHandleFunction>(module, "nvmlDeviceGetHandleByIndex");
+    }
+    GetPciFunction getPci =
+        LoadNvmlFunction<GetPciFunction>(module, "nvmlDeviceGetPciInfo_v3");
+    if (getPci == nullptr) {
+        getPci = LoadNvmlFunction<GetPciFunction>(module, "nvmlDeviceGetPciInfo_v2");
+    }
+    const GetClockFunction getClock =
+        LoadNvmlFunction<GetClockFunction>(module, "nvmlDeviceGetClockInfo");
+    const GetPowerFunction getPower =
+        LoadNvmlFunction<GetPowerFunction>(module, "nvmlDeviceGetPowerUsage");
+    const GetThresholdFunction getThreshold =
+        LoadNvmlFunction<GetThresholdFunction>(module, "nvmlDeviceGetTemperatureThreshold");
+
+    if (init == nullptr || shutdown == nullptr || getCount == nullptr || getHandle == nullptr ||
+        getClock == nullptr || getPower == nullptr || init() != 0) {
+        FreeLibrary(module);
+        return;
+    }
+
+    unsigned int count = 0;
+    if (getCount(&count) == 0) {
+        unsigned int nvidiaOrder = 0;
+        for (unsigned int index = 0; index < count; ++index) {
+            void* device = nullptr;
+            if (getHandle(index, &device) != 0 || device == nullptr) {
+                continue;
+            }
+
+            std::size_t matched = adapters.size();
+            NvmlPciInfo pci{};
+            if (getPci != nullptr && getPci(device, &pci) == 0) {
+                const unsigned int vendorId = pci.pciDeviceId & 0xFFFFU;
+                const unsigned int deviceId = pci.pciDeviceId >> 16;
+                for (std::size_t i = 0; i < adapters.size(); ++i) {
+                    if (adapters[i].vendorId == kNvidiaVendorId &&
+                        ((adapters[i].deviceId == deviceId && adapters[i].vendorId == vendorId) ||
+                         (adapters[i].deviceId == vendorId && adapters[i].vendorId == deviceId))) {
+                        matched = i;
+                        if (adapters[i].subsystemId == pci.pciSubSystemId) {
+                            break;
+                        }
+                    }
+                }
+            }
+            if (matched == adapters.size()) {
+                // Fall back to NVIDIA enumeration order when the PCI IDs cannot be matched.
+                for (std::size_t i = 0; i < adapters.size(); ++i) {
+                    if (adapters[i].vendorId == kNvidiaVendorId) {
+                        if (nvidiaOrder == index) {
+                            matched = i;
+                            break;
+                        }
+                        ++nvidiaOrder;
+                    }
+                }
+            }
+            if (matched >= adapters.size()) {
+                continue;
+            }
+
+            GpuAdapterSample& adapter = adapters[matched];
+            if (adapter.pciBusId.empty() && pci.busId[0] != '\0') {
+                adapter.pciBusId = WidenAscii(pci.busId);
+            }
+            unsigned int graphicsClock = 0;
+            unsigned int memoryClock = 0;
+            const bool graphicsOk = getClock(device, 0, &graphicsClock) == 0;
+            const bool memoryOk = getClock(device, 2, &memoryClock) == 0;
+            if (graphicsOk || memoryOk) {
+                adapter.hasClockInfo = true;
+                adapter.graphicsClockMhz = graphicsOk ? graphicsClock : 0;
+                adapter.memoryClockMhz = memoryOk ? memoryClock : 0;
+            }
+            unsigned int milliwatts = 0;
+            if (getPower(device, &milliwatts) == 0) {
+                adapter.hasPowerInfo = true;
+                adapter.powerMilliwatts = milliwatts;
+            }
+            if (getThreshold != nullptr) {
+                // NVML_TEMPERATURE_THRESHOLD_SLOWDOWN (= 1) is the core
+                // slowdown threshold. Shutdown, hotspot and memory thresholds
+                // describe different limits and are deliberately not mixed.
+                unsigned int slowDownC = 0;
+                if (getThreshold(device, 1, &slowDownC) == 0 && slowDownC > 0 &&
+                    slowDownC < 200) {
+                    adapter.temperatureLimitC = static_cast<int>(slowDownC);
+                }
+            }
+        }
+    }
+
+    shutdown();
+    FreeLibrary(module);
 }
 
 struct EngineTotal {
@@ -406,6 +540,8 @@ void DetailsCollector::EnumerateAdapters() {
             (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
             GpuAdapterSample sample;
             sample.name = description.Description;
+            sample.deviceId = description.DeviceId;
+            sample.subsystemId = description.SubSysId;
             sample.luidHigh = static_cast<std::uint32_t>(description.AdapterLuid.HighPart);
             sample.luidLow = description.AdapterLuid.LowPart;
             sample.dedicatedVideoMemoryBytes = description.DedicatedVideoMemory;
@@ -607,6 +743,7 @@ DetailsSample DetailsCollector::Sample(bool active) {
     }
     if (gpuEngineOk_ || gpuDedicatedOk_ || gpuSharedOk_) {
         sample.gpus = ReadGpuSamples();
+        ReadNvidiaTelemetry(sample.gpus);
     }
     return sample;
 }

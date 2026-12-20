@@ -6,7 +6,10 @@
 #include "app/settings.h"
 #include "app/taskbar_bar.h"
 #include "app/tray_icon.h"
+#include "app/ui_actions.h"
+#include "app/ui_fonts.h"
 #include "app/win32_utils.h"
+#include "core/hardware_info.h"
 #include "core/sampler.h"
 #include "core/temperature_client.h"
 #include "wm_version.h"
@@ -37,11 +40,6 @@ enum : UINT {
 };
 
 constexpr wchar_t kMutexName[] = L"Local\\WindowsMonitor.SingleInstance";
-
-HICON CopyFallbackIcon() {
-    const HICON systemIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    return systemIcon != nullptr ? CopyIcon(systemIcon) : nullptr;
-}
 
 bool IsProcessElevated() {
     HANDLE token = nullptr;
@@ -83,6 +81,7 @@ int App::Run() {
         return 0;
     }
 
+    LoadBrandFonts();
     taskbarCreatedMessage_ = RegisterWindowMessageW(L"TaskbarCreated");
     if (!Initialize()) {
         Cleanup();
@@ -105,6 +104,8 @@ bool App::Initialize() {
     windowClass.lpfnWndProc = &App::HiddenWindowProc;
     windowClass.hInstance = instance_;
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.hIcon = LoadAppBrandIcon(GetSystemMetrics(SM_CXICON));
+    windowClass.hIconSm = LoadAppBrandIcon(GetSystemMetrics(SM_CXSMICON));
     windowClass.lpszClassName = kHiddenClassName;
     if (RegisterClassExW(&windowClass) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
         return false;
@@ -119,14 +120,20 @@ bool App::Initialize() {
     }
 
     tray_ = std::make_unique<TrayIcon>(window_, kTrayMessage, kTrayIconId);
-    flyout_ = std::make_unique<Flyout>(instance_);
+    flyout_ = std::make_unique<Flyout>(instance_, window_);
     sampler_ = std::make_unique<Sampler>(window_);
 
     wtsRegistered_ = WTSRegisterSessionNotification(window_, NOTIFY_FOR_THIS_SESSION) != FALSE;
 
+    uiSettings_ = LoadUiSettings();
+    lightPanelTheme_ = ResolvePanelLightTheme(uiSettings_);
+    lightTaskbarTheme_ = IsSystemLightTheme(false);
+    sampler_->SetIntervalMs(uiSettings_.intervalMs);
+
     UpdateTray(true);
     tray_->Add();
     sampler_->Start();
+    WarmHardwareInfoInBackground();
     miniBarEnabled_ = LoadMiniBarSettings().enabled;
     taskbarBarEnabled_ = LoadTaskbarBarEnabled();
     temperatureEnabled_ = LoadTemperatureEnabled();
@@ -167,6 +174,7 @@ void App::Cleanup() {
         CloseHandle(mutex_);
         mutex_ = nullptr;
     }
+    UnloadBrandFonts();
     if (gdiplusStarted_) {
         Gdiplus::GdiplusShutdown(gdiplusToken_);
         gdiplusStarted_ = false;
@@ -234,6 +242,11 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case kTaskbarBarClickMessage: {
+            if (flyout_ && flyout_->IsVisible()) {
+                flyout_->Hide();
+                UpdateBarsAndDetails();
+                return 0;
+            }
             const HWND barWindow = reinterpret_cast<HWND>(wParam);
             RECT anchor{};
             if (barWindow != nullptr && IsWindow(barWindow) &&
@@ -244,6 +257,28 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
+
+        case ui::kTaskbarSettingsMessage: {
+            const HWND barWindow = reinterpret_cast<HWND>(wParam);
+            RECT anchor{};
+            if (barWindow != nullptr && IsWindow(barWindow) &&
+                GetWindowRect(barWindow, &anchor)) {
+                ShowFlyout(&anchor, true);
+            } else {
+                ShowFlyout(nullptr, true);
+            }
+            return 0;
+        }
+
+        case ui::kFlyoutActionMessage:
+            HandleUiAction(static_cast<int>(wParam), static_cast<int>(lParam));
+            return 0;
+
+        case WM_SETTINGCHANGE:
+            if (lParam != 0 && wcscmp(reinterpret_cast<LPCWSTR>(lParam), L"ImmersiveColorSet") == 0) {
+                RefreshThemeFromSystem(false);
+            }
+            return 0;
 
         case WM_DISPLAYCHANGE:
             UpdateBarsAndDetails();
@@ -324,11 +359,11 @@ void App::OnSnapshot() {
     }
     latest_ = sampler_->Latest();
     RefreshTemperatureState();
+    history_.Append(latest_);
     hasSnapshot_ = true;
+    RefreshThemeFromSystem(false);
     UpdateTray(false);
-    if (flyout_ && flyout_->IsVisible()) {
-        flyout_->Update(latest_, paused_);
-    }
+    RefreshFlyout();
     UpdateBarsAndDetails();
 }
 
@@ -405,31 +440,22 @@ void App::UpdateTrayIcon(bool force) {
     if (!tray_) {
         return;
     }
-
-    int bucket = -1;
-    if (paused_) {
-        bucket = -2;
-    } else if (latest_.cpu.valid) {
-        bucket = static_cast<int>(std::lround(latest_.cpu.percent));
-    }
-    if (!force && bucket == lastIconBucket_) {
+    if (!force && trayIconInitialized_ && trayIconLight_ == lightTaskbarTheme_) {
         return;
     }
-    lastIconBucket_ = bucket;
 
-    HICON icon = nullptr;
-    if (gdiplusStarted_) {
-        icon = CreateCpuIcon(GetSystemMetrics(SM_CXSMICON), latest_.cpu.percent,
-                             latest_.cpu.valid && !paused_);
-    } else {
-        icon = CopyFallbackIcon();
-    }
+    // The D2 tray icon is a static native entry point. It follows the system
+    // taskbar theme, not the optional taskbar readout or the panel theme.
+    HICON icon = LoadTrayBrandIcon(lightTaskbarTheme_, GetSystemMetrics(SM_CXSMICON));
     if (icon == nullptr) {
         return;
     }
     if (!tray_->SetIcon(icon)) {
         DestroyIcon(icon);
+        return;
     }
+    trayIconInitialized_ = true;
+    trayIconLight_ = lightTaskbarTheme_;
 }
 
 RECT App::GetTrayAnchor(bool& anchorValid) const {
@@ -454,7 +480,7 @@ RECT App::GetTrayAnchor(bool& anchorValid) const {
     return anchor;
 }
 
-void App::ShowFlyout(const RECT* anchorOverride) {
+void App::ShowFlyout(const RECT* anchorOverride, bool openSettings) {
     if (!flyout_) {
         return;
     }
@@ -466,11 +492,9 @@ void App::ShowFlyout(const RECT* anchorOverride) {
     } else {
         anchor = GetTrayAnchor(anchorValid);
     }
-    flyout_->Show(latest_, paused_, anchor, anchorValid);
-    if (sampler_) {
-        sampler_->SetDetailsActive(true);
-        sampler_->SetNetworkActive(true);
-    }
+    flyout_->Show(latest_, paused_, history_, uiSettings_, lightPanelTheme_, anchor, anchorValid,
+                  openSettings);
+    UpdateBarsAndDetails();
 }
 
 void App::ShowContextMenu() {
@@ -573,9 +597,7 @@ void App::SetPaused(bool paused) {
         sampler_->SetUserPaused(paused);
     }
     UpdateTray(true);
-    if (flyout_ && flyout_->IsVisible()) {
-        flyout_->Update(latest_, paused_);
-    }
+    RefreshFlyout();
     UpdateBarsAndDetails();
 }
 
@@ -591,9 +613,7 @@ void App::SetMiniBarEnabled(bool enabled) {
         miniBar_->Hide();
     }
     UpdateBarsAndDetails();
-    if (flyout_ && flyout_->IsVisible()) {
-        flyout_->Update(latest_, paused_);
-    }
+    RefreshFlyout();
 }
 
 void App::SetTaskbarBarEnabled(bool enabled) {
@@ -602,7 +622,7 @@ void App::SetTaskbarBarEnabled(bool enabled) {
     if (enabled) {
         if (!taskbarBar_) {
             taskbarBar_ = std::make_unique<TaskbarBar>(instance_, window_, kTaskbarBarClickMessage,
-                                                       kMiniBarMenuMessage);
+                                                       ui::kTaskbarSettingsMessage);
         }
     } else {
         taskbarBar_.reset();
@@ -612,6 +632,8 @@ void App::SetTaskbarBarEnabled(bool enabled) {
 
 void App::UpdateBarsAndDetails() {
     const bool fullscreen = miniBarEnabled_ && IsFullscreenOrPresentationActive();
+    const bool flyoutVisible = flyout_ && flyout_->IsVisible();
+    const bool taskbarVisible = taskbarBarEnabled_;
     if (miniBarEnabled_ && !fullscreen) {
         if (!miniBar_) {
             miniBar_ = std::make_unique<MiniBar>(instance_, window_, kMiniBarClickMessage,
@@ -629,19 +651,22 @@ void App::UpdateBarsAndDetails() {
     if (taskbarBarEnabled_) {
         if (!taskbarBar_) {
             taskbarBar_ = std::make_unique<TaskbarBar>(instance_, window_, kTaskbarBarClickMessage,
-                                                       kMiniBarMenuMessage);
+                                                       ui::kTaskbarSettingsMessage);
         }
-        taskbarBar_->Update(latest_, paused_);
+        taskbarBar_->Update(latest_, paused_, history_, uiSettings_, lightTaskbarTheme_);
     } else if (taskbarBar_) {
         taskbarBar_->Hide();
     }
 
     if (sampler_) {
-        const bool flyoutVisible = flyout_ && flyout_->IsVisible();
-        const bool taskbarVisible = taskbarBarEnabled_;
-        const bool detailsActive = flyoutVisible || (miniBarEnabled_ && !fullscreen);
+        // The GPU rows in the taskbar (all / hardware-only modes) need the
+        // on-demand GPU detail collector. The network-only mode does not.
+        const bool taskbarNeedsDetails = taskbarVisible && uiSettings_.taskbarMode != 1;
+        const bool detailsActive =
+            flyoutVisible || (miniBarEnabled_ && !fullscreen) || taskbarNeedsDetails;
         sampler_->SetDetailsActive(detailsActive);
-        sampler_->SetNetworkActive(flyoutVisible || taskbarVisible);
+        const bool taskbarNeedsNetwork = taskbarVisible && uiSettings_.taskbarMode != 2;
+        sampler_->SetNetworkActive(flyoutVisible || taskbarNeedsNetwork);
     }
 }
 
@@ -660,9 +685,7 @@ void App::SetTemperatureEnabled(bool enabled) {
     }
     RefreshTemperatureState();
     UpdateTray(true);
-    if (flyout_ && flyout_->IsVisible()) {
-        flyout_->Update(latest_, paused_);
-    }
+    RefreshFlyout();
     UpdateBarsAndDetails();
 }
 
@@ -676,9 +699,7 @@ void App::RestartTemperature(bool elevate) {
     temperature_->Start(elevate);
     RefreshTemperatureState();
     UpdateTray(true);
-    if (flyout_ && flyout_->IsVisible()) {
-        flyout_->Update(latest_, paused_);
-    }
+    RefreshFlyout();
     UpdateBarsAndDetails();
 }
 
@@ -696,6 +717,87 @@ void App::RefreshTemperatureState() {
         latest_.temperatures = state.readings;
     } else if (temperatureEnabled_) {
         latest_.temperatureStatus = L"温度辅助进程未启动";
+    }
+}
+
+void App::RefreshFlyout() {
+    if (flyout_ && flyout_->IsVisible()) {
+        flyout_->Update(latest_, paused_, history_, uiSettings_, lightPanelTheme_);
+    }
+}
+
+void App::RefreshThemeFromSystem(bool force) {
+    const bool panelLight = ResolvePanelLightTheme(uiSettings_);
+    const bool taskbarLight = IsSystemLightTheme(false);
+    const bool changed = force || panelLight != lightPanelTheme_ ||
+                         taskbarLight != lightTaskbarTheme_;
+    lightPanelTheme_ = panelLight;
+    lightTaskbarTheme_ = taskbarLight;
+    if (!changed) {
+        return;
+    }
+    UpdateTrayIcon(true);
+    RefreshFlyout();
+    if (taskbarBar_ && taskbarBarEnabled_) {
+        taskbarBar_->Update(latest_, paused_, history_, uiSettings_, lightTaskbarTheme_);
+    }
+}
+
+void App::HandleUiAction(int action, int value) {
+    switch (static_cast<ui::Action>(action)) {
+        case ui::Action::TogglePause:
+            SetPaused(!paused_);
+            break;
+
+        case ui::Action::SetTheme:
+            if (value == 1 || value == 2) {
+                uiSettings_.themePreference = value;
+                SaveUiSettingValue(L"ThemePreference", value);
+                RefreshThemeFromSystem(true);
+            }
+            break;
+
+        case ui::Action::SetTaskbarMode:
+            if (value >= 0 && value <= 2) {
+                uiSettings_.taskbarMode = value;
+                SaveUiSettingValue(L"TaskbarMode", value);
+                RefreshFlyout();
+                UpdateBarsAndDetails();
+            }
+            break;
+
+        case ui::Action::SetTaskbarGpu:
+            if (value >= 0 && value <= 64) {
+                uiSettings_.taskbarGpu = value;
+                SaveUiSettingValue(L"TaskbarGpu", value);
+                RefreshFlyout();
+                UpdateBarsAndDetails();
+            }
+            break;
+
+        case ui::Action::SetIntervalMs:
+            if (value == 1000 || value == 2000) {
+                uiSettings_.intervalMs = value;
+                SaveUiSettingValue(L"SampleIntervalMs", value);
+                if (sampler_) {
+                    sampler_->SetIntervalMs(value);
+                }
+                RefreshFlyout();
+                UpdateBarsAndDetails();
+            }
+            break;
+
+        case ui::Action::SetHistorySec:
+            if (value == 30 || value == 60) {
+                uiSettings_.panelHistorySec = value;
+                SaveUiSettingValue(L"PanelHistorySec", value);
+                RefreshFlyout();
+            }
+            break;
+
+        case ui::Action::FlyoutHidden:
+            UpdateBarsAndDetails();
+            break;
     }
 }
 

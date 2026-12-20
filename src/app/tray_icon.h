@@ -7,8 +7,10 @@
 
 namespace wm {
 
-// Returns an icon owned by the caller. The icon is a ring showing CPU usage.
-HICON CreateCpuIcon(int size, double percent, bool valid);
+// D2 brand icon resources: 101 = application, 102 = dark taskbar tray,
+// 103 = light taskbar tray. Returns an icon owned by the caller.
+HICON LoadAppBrandIcon(int size);
+HICON LoadTrayBrandIcon(bool lightTaskbar, int size);
 
 class TrayIcon {
 public:

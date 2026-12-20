@@ -2,6 +2,8 @@
 #include "core/latest_value.h"
 #include "core/details.h"
 #include "core/temperature_payload.h"
+#include "core/history.h"
+#include "core/thermal.h"
 
 #include <windows.h>
 
@@ -196,6 +198,28 @@ void TestAggregateNetworkRatesPrefersHardware() {
            "virtual-only fallback should sum transmit rates");
 }
 
+void TestPrimaryNetworkSelection() {
+    std::vector<wm::NetworkInterfaceSample> networks(3);
+    networks[0].connected = true;
+    networks[0].ratesValid = true;
+    networks[0].hardware = true;
+    networks[0].name = L"WLAN";
+    networks[1].connected = true;
+    networks[1].ratesValid = true;
+    networks[1].hardware = false;
+    networks[1].name = L"VPN";
+    networks[2].connected = false;
+    networks[2].ratesValid = false;
+    networks[2].name = L"以太网";
+    const wm::NetworkInterfaceSample* primary = wm::SelectPrimaryNetwork(networks);
+    Expect(primary == &networks[0], "primary network should prefer a connected physical adapter");
+    networks[0].ratesValid = false;
+    primary = wm::SelectPrimaryNetwork(networks);
+    Expect(primary == &networks[0],
+           "a connected adapter should still win over a tunnel without a valid rate");
+    Expect(wm::SelectPrimaryNetwork({}) == nullptr, "empty network list should have no primary");
+}
+
 void TestLatestValue() {
     wm::LatestValue<int> buffer;
     for (int i = 1; i <= 100; ++i) {
@@ -274,6 +298,237 @@ void TestGpuVersionFormatting() {
            "an unavailable CUDA version should not format as 0.0");
     Expect(wm::FormatCudaDriverVersion(-1).empty(),
            "a negative CUDA version should be rejected");
+}
+
+void TestThermalClassification() {
+    const double gaps[] = {31.0, 30.0, 16.0, 15.0, 6.0, 5.0, 0.0, -1.0};
+    const wm::ThermalBand expected[] = {
+        wm::ThermalBand::Sufficient, wm::ThermalBand::Moderate, wm::ThermalBand::Moderate,
+        wm::ThermalBand::NearLimit,  wm::ThermalBand::NearLimit, wm::ThermalBand::Critical,
+        wm::ThermalBand::Critical,   wm::ThermalBand::Critical,
+    };
+    for (std::size_t i = 0; i < sizeof(gaps) / sizeof(gaps[0]); ++i) {
+        wm::ThermalBand band = wm::ClassifyThermal(100.0 - gaps[i], 100.0);
+        Expect(band == expected[i], "thermal boundary ties should fall into the hotter band");
+    }
+    Expect(wm::ClassifyThermal(82.0, 100.0) == wm::ThermalBand::Moderate,
+           "82 C with a 100 C limit should be yellow");
+    Expect(wm::ClassifyThermal(82.0, 87.0) == wm::ThermalBand::Critical,
+           "82 C with an 87 C limit should be red");
+    Expect(wm::ClassifyThermal(std::nullopt, 100.0) == wm::ThermalBand::NoReading,
+           "a missing reading must not be classified as critical");
+    Expect(wm::ClassifyThermal(46.0, std::nullopt) == wm::ThermalBand::NoLimit,
+           "a missing limit must stay neutral");
+    Expect(wm::ClassifyThermal(46.0, 0.0) == wm::ThermalBand::NoLimit,
+           "a non-positive limit must not produce a colour band");
+    Expect(wm::ClassifyThermal(std::nullopt, std::nullopt) == wm::ThermalBand::NoReading,
+           "two missing inputs mean no reading");
+
+    const std::optional<double> known =
+        wm::CpuReferenceTemperatureC(L"13th Gen Intel(R) Core(TM) i9-13900HX");
+    Expect(known.has_value() && NearlyEqual(*known, 100.0),
+           "i9-13900HX has a 100 C reference limit");
+    Expect(wm::CpuReferenceTemperatureC(L"intel core i9-13900hx").has_value(),
+           "CPU model lookup should be case-insensitive");
+    Expect(!wm::CpuReferenceTemperatureC(L"Intel Core i7-13700HX").has_value(),
+           "unknown CPU models must not inherit another model's limit");
+    Expect(!wm::CpuReferenceTemperatureC(L"").has_value(),
+           "an empty CPU model must not produce a limit");
+}
+
+wm::Snapshot MakeHistorySnapshot(int step) {
+    wm::Snapshot snapshot;
+    snapshot.cpu.valid = true;
+    snapshot.cpu.percent = static_cast<double>(step);
+    snapshot.memory.valid = true;
+    snapshot.memory.totalBytes = 1000;
+    snapshot.memory.availableBytes = 200;
+    snapshot.memory.usedBytes = 800;
+    snapshot.detailsSampled = true;
+    snapshot.networkSampled = true;
+
+    wm::GpuAdapterSample discrete;
+    discrete.luidHigh = 0;
+    discrete.luidLow = 1;
+    discrete.utilizationValid = true;
+    discrete.utilizationPercent = static_cast<double>(step) * 2.0;
+    snapshot.gpus.push_back(discrete);
+    wm::GpuAdapterSample integrated;
+    integrated.luidHigh = 0;
+    integrated.luidLow = 2;
+    integrated.utilizationValid = true;
+    integrated.utilizationPercent = static_cast<double>(step) * 3.0;
+    snapshot.gpus.push_back(integrated);
+
+    wm::NetworkInterfaceSample wifi;
+    wifi.luid = 1;
+    wifi.connected = true;
+    wifi.hardware = true;
+    wifi.ratesValid = true;
+    wifi.receiveBytesPerSecond = static_cast<double>(step) * 100.0;
+    wifi.transmitBytesPerSecond = static_cast<double>(step) * 10.0;
+    snapshot.networks.push_back(wifi);
+    wm::NetworkInterfaceSample tunnel;
+    tunnel.luid = 2;
+    tunnel.connected = true;
+    tunnel.hardware = false;
+    tunnel.ratesValid = true;
+    tunnel.receiveBytesPerSecond = 999999.0;
+    tunnel.transmitBytesPerSecond = 999999.0;
+    snapshot.networks.push_back(tunnel);
+    return snapshot;
+}
+
+void TestHistoryTimeWindows() {
+    wm::SampleHistory history;
+    for (int second = 0; second <= 70; ++second) {
+        history.AppendAt(static_cast<double>(second), MakeHistorySnapshot(second));
+    }
+
+    const auto thirty = history.Series(wm::HistorySeries::Cpu, 0, 30.0);
+    Expect(thirty.size() == 31, "a 30-second window at 1 Hz should retain ages 0..30");
+    Expect(NearlyEqual(thirty.front().ageSeconds, 30.0) &&
+               NearlyEqual(thirty.back().ageSeconds, 0.0),
+           "series should be oldest first and use timestamp age, not sample count");
+    Expect(thirty.front().value && NearlyEqual(*thirty.front().value, 40.0) &&
+               thirty.back().value && NearlyEqual(*thirty.back().value, 70.0),
+           "time window should select samples by timestamp");
+
+    const auto sixty = history.Series(wm::HistorySeries::Cpu, 0, 60.0);
+    Expect(!sixty.empty() && sixty.front().ageSeconds <= 60.0 + 1e-6,
+           "a 60-second window should include the left-edge timestamp");
+    Expect(sixty.size() <= 61, "history retention should not leak samples older than the window");
+    Expect(history.Series(wm::HistorySeries::Cpu, 0, 30.0).size() == 31,
+           "a larger time range must not alter the fixed 30-second taskbar window");
+
+    // Memory validity is explicit: an invalid memory sample is a gap, not 0%.
+    wm::SampleHistory sparse;
+    wm::Snapshot first = MakeHistorySnapshot(1);
+    first.memory.valid = false;
+    sparse.AppendAt(0.0, first);
+    auto memory = sparse.Series(wm::HistorySeries::Memory, 0, 30.0);
+    Expect(memory.size() == 1 && !memory[0].value.has_value(),
+           "invalid memory must stay a missing value instead of displaying zero");
+
+    // A ten-minute jump after pause must empty the old window; a duplicate QPC
+    // timestamp must not create a second sample or rewrite history.
+    sparse.AppendAt(600.0, MakeHistorySnapshot(2));
+    Expect(sparse.Series(wm::HistorySeries::Cpu, 0, 30.0).size() == 1,
+           "samples older than the window should be excluded after a pause");
+    const std::size_t before = sparse.Size();
+    sparse.AppendAt(600.0, MakeHistorySnapshot(99));
+    Expect(sparse.Size() == before, "a repeated timestamp should not append a repaint sample");
+    Expect(*sparse.Series(wm::HistorySeries::Cpu, 0, 30.0).back().value == 2.0,
+           "a duplicate timestamp should not rewrite the stored history value");
+
+    // Network aggregate should prefer physical adapters and reject the tunnel
+    // duplicate, exactly as the live aggregate does.
+    const auto download = history.Series(wm::HistorySeries::Download, 0, 30.0);
+    Expect(!download.empty() && download.back().value &&
+               NearlyEqual(*download.back().value, 7000.0),
+           "download history should follow the primary adapter's raw bytes per second");
+    const auto upload = history.Series(wm::HistorySeries::Upload, 0, 30.0);
+    Expect(!upload.empty() && upload.back().value && NearlyEqual(*upload.back().value, 700.0),
+           "upload history should use the matching primary sample");
+}
+
+void TestHistoryGpuSeparation() {
+    wm::SampleHistory history;
+    wm::Snapshot first = MakeHistorySnapshot(1);
+    first.gpus[0].utilizationPercent = 10.0;
+    first.gpus[1].utilizationPercent = 20.0;
+    history.AppendAt(0.0, first);
+    wm::Snapshot second = MakeHistorySnapshot(2);
+    second.gpus[0].utilizationValid = false;
+    second.gpus[1].utilizationValid = true;
+    second.gpus[1].utilizationPercent = 25.0;
+    history.AppendAt(1.0, second);
+    wm::Snapshot third = MakeHistorySnapshot(3);
+    third.gpus[0].utilizationValid = true;
+    third.gpus[0].utilizationPercent = 33.0;
+    third.gpus[1].utilizationValid = false;
+    history.AppendAt(2.0, third);
+
+    const std::uint64_t keyA = wm::GpuHistoryKey(0, 1, 0);
+    const std::uint64_t keyB = wm::GpuHistoryKey(0, 2, 1);
+    const auto gpuA = history.Series(wm::HistorySeries::Gpu, keyA, 30.0);
+    const auto gpuB = history.Series(wm::HistorySeries::Gpu, keyB, 30.0);
+    Expect(gpuA.size() == 3 && gpuA[0].value && NearlyEqual(*gpuA[0].value, 10.0) &&
+               !gpuA[1].value.has_value() && gpuA[2].value &&
+               NearlyEqual(*gpuA[2].value, 33.0),
+           "each GPU should own its valid and missing history entries");
+    Expect(gpuB.size() == 3 && gpuB[0].value && NearlyEqual(*gpuB[0].value, 20.0) &&
+               gpuB[1].value && NearlyEqual(*gpuB[1].value, 25.0) &&
+               !gpuB[2].value.has_value(),
+           "switching GPU should never inherit another adapter's samples");
+    Expect(history.Series(wm::HistorySeries::Gpu, wm::GpuHistoryKey(0, 3, 2), 30.0)
+                   .back()
+                   .value == std::nullopt,
+           "an absent adapter should produce a missing value");
+
+    // A zero LUID must still produce distinct keys for separate adapters.
+    Expect(wm::GpuHistoryKey(0, 0, 0) != wm::GpuHistoryKey(0, 0, 1),
+           "zero-LUID adapters should not share history");
+    Expect(wm::GpuHistoryKey(0, 0, 0) != wm::GpuHistoryKey(0, 1, 0),
+           "fallback LUID keys should not collide with real LUIDs");
+}
+
+void TestTaskbarWaveform() {
+    wm::SampleHistory history;
+    for (int second = 1; second <= 30; ++second) {
+        wm::Snapshot snapshot = MakeHistorySnapshot(second);
+        snapshot.cpu.percent = static_cast<double>(second);
+        if (second == 1) {
+            snapshot.cpu.percent = 5.0;
+        }
+        if (second == 2) {
+            snapshot.cpu.percent = 90.0;
+        }
+        history.AppendAt(static_cast<double>(second), snapshot);
+    }
+    const auto wave = history.TaskbarWave(wm::HistorySeries::Cpu, 0);
+    Expect(wave.size() == 15, "taskbar waveform should always have 15 points");
+    Expect(wave[0] && NearlyEqual(*wave[0], 5.0),
+           "first two-second bucket should keep the peak value");
+    Expect(wave[1] && NearlyEqual(*wave[1], 90.0),
+           "peak, not the newest value, should represent earlier buckets");
+    Expect(wave[13] && NearlyEqual(*wave[13], 27.0),
+           "the fourteenth point should cover the preceding two-second bucket");
+    Expect(wave[14] && NearlyEqual(*wave[14], 30.0),
+           "the fifteenth point should be the latest value");
+
+    wm::SampleHistory fresh;
+    fresh.AppendAt(100.0, MakeHistorySnapshot(42));
+    const auto start = fresh.TaskbarWave(wm::HistorySeries::Cpu, 0);
+    int present = 0;
+    for (std::size_t i = 0; i < start.size(); ++i) {
+        if (start[i]) {
+            ++present;
+            Expect(i == 14, "a new sampler should only draw the rightmost point");
+        }
+    }
+    Expect(present == 1 && start[14] && NearlyEqual(*start[14], 42.0),
+           "a fresh waveform should start from the right end with the latest value");
+
+    // Gaps: bucket with no valid sample stays empty; latest invalid is empty.
+    wm::SampleHistory gaps;
+    wm::Snapshot valid = MakeHistorySnapshot(20);
+    valid.cpu.percent = 10.0;
+    gaps.AppendAt(0.0, valid);
+    wm::Snapshot invalid = MakeHistorySnapshot(21);
+    invalid.cpu.valid = false;
+    gaps.AppendAt(5.0, invalid);
+    const auto gapWave = gaps.TaskbarWave(wm::HistorySeries::Cpu, 0);
+    Expect(gapWave[14] == std::nullopt,
+           "an invalid latest sample should leave the latest waveform point missing");
+    int validPoints = 0;
+    for (const auto& point : gapWave) {
+        if (point.has_value()) {
+            ++validPoints;
+        }
+    }
+    Expect(validPoints == 1,
+           "only the valid bucket should be drawn when the latest sample is missing");
 }
 
 #ifdef WM_HAVE_EMBEDDED_SENSORHOST
@@ -358,9 +613,14 @@ int main() {
     TestNetworkRate();
     TestAggregateNetworkRates();
     TestAggregateNetworkRatesPrefersHardware();
+    TestPrimaryNetworkSelection();
     TestLatestValue();
     TestGpuLuidParsing();
     TestGpuVersionFormatting();
+    TestThermalClassification();
+    TestHistoryTimeWindows();
+    TestHistoryGpuSeparation();
+    TestTaskbarWaveform();
 #ifdef WM_HAVE_EMBEDDED_SENSORHOST
     TestEmbeddedTemperaturePayload();
 #endif

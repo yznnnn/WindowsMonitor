@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <algorithm>
+
 namespace wm {
 namespace {
 
@@ -106,6 +108,71 @@ void SaveTaskbarBarEnabled(bool enabled) {
     }
     WriteDword(key, L"TaskbarBarEnabled", enabled ? 1 : 0);
     RegCloseKey(key);
+}
+
+UiSettings LoadUiSettings() {
+    UiSettings settings;
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return settings;
+    }
+    DWORD value = 0;
+    if (ReadDword(key, L"ThemePreference", value) && value <= 2) {
+        settings.themePreference = static_cast<int>(value);
+    }
+    if (ReadDword(key, L"TaskbarMode", value) && value <= 2) {
+        settings.taskbarMode = static_cast<int>(value);
+    }
+    if (ReadDword(key, L"TaskbarGpu", value)) {
+        settings.taskbarGpu = static_cast<int>(std::min<DWORD>(value, 64));
+    }
+    if (ReadDword(key, L"SampleIntervalMs", value) && (value == 1000 || value == 2000)) {
+        settings.intervalMs = static_cast<int>(value);
+    }
+    if (ReadDword(key, L"PanelHistorySec", value) && (value == 30 || value == 60)) {
+        settings.panelHistorySec = static_cast<int>(value);
+    }
+    RegCloseKey(key);
+    return settings;
+}
+
+void SaveUiSettingValue(const wchar_t* name, int value) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
+                        &key, nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    WriteDword(key, name, static_cast<DWORD>(value));
+    RegCloseKey(key);
+}
+
+void SaveUiSettings(const UiSettings& settings) {
+    SaveUiSettingValue(L"ThemePreference", settings.themePreference);
+    SaveUiSettingValue(L"TaskbarMode", settings.taskbarMode);
+    SaveUiSettingValue(L"TaskbarGpu", settings.taskbarGpu);
+    SaveUiSettingValue(L"SampleIntervalMs", settings.intervalMs);
+    SaveUiSettingValue(L"PanelHistorySec", settings.panelHistorySec);
+}
+
+bool IsSystemLightTheme(bool appsTheme) {
+    DWORD value = 1;
+    DWORD size = sizeof(value);
+    const wchar_t* name = appsTheme ? L"AppsUseLightTheme" : L"SystemUsesLightTheme";
+    const LSTATUS status =
+        RegGetValueW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", name,
+                     RRF_RT_REG_DWORD, nullptr, &value, &size);
+    return status != ERROR_SUCCESS || value != 0;
+}
+
+bool ResolvePanelLightTheme(const UiSettings& settings) {
+    if (settings.themePreference == 1) {
+        return true;
+    }
+    if (settings.themePreference == 2) {
+        return false;
+    }
+    return IsSystemLightTheme(true);
 }
 
 }  // namespace wm

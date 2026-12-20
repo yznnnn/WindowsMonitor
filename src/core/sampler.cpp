@@ -85,6 +85,18 @@ void Sampler::SetNetworkActive(bool active) {
     }
 }
 
+void Sampler::SetIntervalMs(int intervalMs) {
+    const int clamped = std::clamp(intervalMs, 250, 60000);
+    const int previous = intervalMs_.exchange(clamped, std::memory_order_acq_rel);
+    if (previous != clamped && wakeEvent_ != nullptr) {
+        SetEvent(wakeEvent_);
+    }
+}
+
+int Sampler::IntervalMs() const {
+    return intervalMs_.load(std::memory_order_acquire);
+}
+
 bool Sampler::IsActive() const {
     return !userPaused_.load(std::memory_order_acquire) &&
            !sessionSuspended_.load(std::memory_order_acquire) &&
@@ -122,14 +134,15 @@ void Sampler::Run() {
             PostMessageW(notifyWindow_, snapshotMessage_, 0, 0);
         }
 
+        const int intervalMs = std::clamp(intervalMs_.load(std::memory_order_acquire), 250, 60000);
         if (timer == nullptr) {
-            Sleep(1000);
+            Sleep(static_cast<DWORD>(intervalMs));
             continue;
         }
 
         LARGE_INTEGER due{};
-        due.QuadPart = -10000000LL;  // 1 second, relative
-        SetWaitableTimerEx(timer, &due, 1000, nullptr, nullptr, nullptr, 50);
+        due.QuadPart = -static_cast<LONGLONG>(intervalMs) * 10000LL;  // relative
+        SetWaitableTimerEx(timer, &due, intervalMs, nullptr, nullptr, nullptr, 50);
 
         HANDLE waitHandles[3];
         DWORD waitCount = 0;
@@ -147,7 +160,7 @@ void Sampler::Run() {
                 break;
             }
         } else if (result == WAIT_FAILED) {
-            Sleep(1000);
+            Sleep(static_cast<DWORD>(intervalMs));
         }
     }
 

@@ -1,23 +1,51 @@
 #pragma once
 
+#include "app/settings.h"
+#include "core/history.h"
 #include "core/metrics.h"
 
 #include <windows.h>
 
+#include <cstddef>
+#include <vector>
+
 namespace wm {
+
+enum class FlyoutPage {
+    Main,
+    Cpu,
+    Memory,
+    Gpu,
+    Network,
+    Self,
+    Settings,
+};
+
+// Logical (DIP) hit rectangle with a command consumed by Flyout::HandleClick.
+struct FlyoutHitTarget {
+    float left = 0.0f;
+    float top = 0.0f;
+    float right = 0.0f;
+    float bottom = 0.0f;
+    int command = 0;
+    int value = 0;
+};
 
 class Flyout {
 public:
-    explicit Flyout(HINSTANCE instance);
+    explicit Flyout(HINSTANCE instance, HWND owner = nullptr);
     ~Flyout();
 
     Flyout(const Flyout&) = delete;
     Flyout& operator=(const Flyout&) = delete;
 
     bool EnsureCreated();
-    void Show(const Snapshot& snapshot, bool paused, const RECT& anchor, bool anchorValid);
+    void Show(const Snapshot& snapshot, bool paused, const SampleHistory& history,
+              const UiSettings& settings, bool lightTheme, const RECT& anchor, bool anchorValid,
+              bool openSettings = false);
     void Hide();
-    void Update(const Snapshot& snapshot, bool paused);
+    void Update(const Snapshot& snapshot, bool paused, const SampleHistory& history,
+                const UiSettings& settings, bool lightTheme);
     bool IsVisible() const;
 
 private:
@@ -29,16 +57,39 @@ private:
     void Paint(HDC dc);
     void UpdateRegion();
     void ApplyLayout(bool reposition);
-    int ComputeLogicalHeight(const Snapshot& snapshot) const;
+    int ComputeLogicalHeight() const;
     void PositionForAnchor(const RECT& anchor, bool anchorValid);
+    void ResetHover();
+    void HandleMouseMove(int x, int y);
+    void HandleMouseLeave();
+    void HandleClick(int x, int y);
+    int HitTestLogical(float lx, float ly) const;
+    void Navigate(FlyoutPage page, int gpuIndex = -1);
+    void GoBack();
+    void PostAction(int action, int value = 0);
+    double GapThresholdSeconds() const;
 
     HINSTANCE instance_ = nullptr;
+    HWND owner_ = nullptr;
     HWND window_ = nullptr;
     UINT dpi_ = 96;
     Snapshot snapshot_{};
+    const SampleHistory* history_ = nullptr;
+    UiSettings settings_{};
+    bool lightTheme_ = true;
     bool paused_ = false;
+    FlyoutPage page_ = FlyoutPage::Main;
+    std::vector<FlyoutPage> backStack_;
+    int detailGpu_ = 0;
+    // Keeps the two GPU rows from collapsing for the single baseline sample
+    // after resume while the on-demand GPU collector warms up again.
+    std::size_t gpuRowSlots_ = 1;
     RECT anchor_{};
     bool anchorValid_ = false;
+    std::vector<FlyoutHitTarget> hitTargets_;
+    int hoverCommand_ = 0;
+    int hoverValue_ = 0;
+    bool trackingMouse_ = false;
 };
 
 }  // namespace wm

@@ -2,7 +2,7 @@
 
 一个面向 Windows 10/11 的低占用托盘性能监控工具。原生 C++20 / Win32，1 Hz 采集 CPU、物理内存、GPU 和每网卡实时网速；托盘图标、悬停提示、详情弹窗、迷你条、每显示器任务栏监控、暂停、开机启动和自身资源监控均可用，另提供可选的温度辅助进程。
 
-当前版本 `0.2.0` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.2.0-win-x64.exe`：可选温度辅助进程和两个 DLL 内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。
+当前版本 `0.2.1` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.2.1-win-x64.exe`：可选温度辅助进程和两个 DLL 内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
 
 ## 当前功能
 
@@ -20,6 +20,7 @@
 - 迷你条：始终置顶、不抢焦点，显示 CPU、内存和 GPU 占用；可拖动、吸附屏幕边缘并记住位置
 - 任务栏监控条：默认开启，在所有显示器的 Windows 任务栏上显示两行实时数据（↑/↓ 合计网速、CPU、内存）；跟随任务栏的显示、位置、DPI 和明暗主题，左键打开详情、右键打开菜单，不抢焦点
 - 单实例运行：第二次启动会唤起已有实例的详情弹窗
+- 管理员权限：主程序 manifest 为 `requireAdministrator`；诊断探针、温度探针、校准和测试工具仍为 `asInvoker`
 - Explorer 重启后自动恢复托盘图标
 - 锁屏、睡眠时暂停采样；恢复后重置采样基准
 - 自身资源监控：CPU、私有内存、GDI/USER 对象
@@ -63,7 +64,7 @@ ctest --test-dir build --output-on-failure
 
 构建输出不再包含散放的 `WindowsMonitor.SensorHost.exe`、`LibreHardwareMonitorLib.dll`、`HidSharp.dll`：它们作为 RCDATA 资源内嵌在 `WindowsMonitor.exe`（以及 `wm_temp_probe.exe`）中；编译后的辅助进程和 DLL 中间文件在 `build\sensorhost`。构建中间文件仍在 `build\CMakeFiles`。MSVC 多配置生成器同样把可执行文件放到 `build\bin`。
 
-主程序带 Windows 版本资源和 `asInvoker` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.2.0.0` 和 `ProductVersion` `0.2.0`。`WindowsMonitor.exe --version` 在已连接的终端输出 `WindowsMonitor 0.2.0`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
+主程序带 Windows 版本资源和 `requireAdministrator` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.2.1.0` 和 `ProductVersion` `0.2.1`。`WindowsMonitor.exe --version` 会先请求 UAC，确认后在已连接的终端输出 `WindowsMonitor 0.2.1`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
 
 ## 发布
 
@@ -71,15 +72,15 @@ ctest --test-dir build --output-on-failure
 
 ```powershell
 $env:Path = "D:\Tools\WindowsMonitor-toolchain\w64devkit\bin;$env:Path"
-git tag -a v0.2.0 -m "WindowsMonitor 0.2.0"
+git tag -a v0.2.1 -m "WindowsMonitor 0.2.1"
 pwsh -File .\tools\release.ps1
 ```
 
-脚本使用独立的 `build-release` 目录，强制内嵌温度载荷，构建并运行测试，检查 exe 的版本资源和 DLL 导入表（所有导入必须来自 `%SystemRoot%\System32`），再把单个 exe 放进空目录做 `--version`、`--prepare-temperature` 冒烟测试，最后写入：
+脚本使用独立的 `build-release` 目录，强制内嵌温度载荷，构建并运行测试，检查 exe 的版本资源、`requireAdministrator` manifest 和 DLL 导入表（所有导入必须来自 `%SystemRoot%\System32`），再把单个 exe 放进空目录，以 `RunAsInvoker` 兼容层执行 `--version`、`--prepare-temperature` 冒烟测试（避开 UAC 阻断），最后写入：
 
-- `dist\WindowsMonitor-0.2.0-win-x64.exe`：唯一需要分发的可执行文件；
+- `dist\WindowsMonitor-0.2.1-win-x64.exe`：唯一需要分发的可执行文件；
 - `dist\SHA256SUMS`：该 exe 的 SHA-256；
-- `dist\WindowsMonitor-0.2.0-win-x64.release.json`：版本、commit、工具链、导入表等来源信息。
+- `dist\WindowsMonitor-0.2.1-win-x64.release.json`：版本、commit、工具链、导入表等来源信息。
 
 开发期间可加 `-AllowDirty` 跳过干净工作树和 tag 校验，仅作本地验证；脚本会打印警告并在元数据中标记 `dirty`。当前未配置代码签名，Windows 可能对新的未签名下载显示 SmartScreen 提示。完整流程、约束和待办见 [docs/release.md](docs/release.md)。
 
@@ -89,13 +90,13 @@ pwsh -File .\tools\release.ps1
 .\build\bin\WindowsMonitor.exe
 ```
 
-程序没有主窗口。Windows 11 可能把新托盘图标折叠到溢出区，请在任务栏设置里固定它。右键图标可以暂停或退出，也可以开关“显示迷你条”和“在任务栏显示监控”。
+程序没有主窗口，启动时会弹出 UAC 确认，确认后才进入托盘。Windows 11 可能把新托盘图标折叠到溢出区，请在任务栏设置里固定它。右键图标可以暂停或退出，也可以开关“显示迷你条”和“在任务栏显示监控”。
 
 任务栏监控默认开启，会为每个存在的 Windows 任务栏创建一个只读监控条；Windows 设置里需要开启“在所有显示器上显示我的任务栏”，没有任务栏的屏幕不会出现监控条。监控条会自动隐藏在全屏应用或被 Windows 隐藏的任务栏后面，也会随 Explorer 重启和显示器变化重建。开关状态保存在 `HKCU\Software\WindowsMonitor\TaskbarBarEnabled`。左键点击监控条打开详情，右键打开菜单。
 
-迷你条默认关闭。左键点击迷你条打开详情；右键打开菜单；按住拖动可移动位置。位置保存在 `HKCU\Software\WindowsMonitor`，不写文件、不需要管理员权限。
+迷你条默认关闭。左键点击迷你条打开详情；右键打开菜单；按住拖动可移动位置。位置保存在 `HKCU\Software\WindowsMonitor`，不写文件。
 
-温度监控默认关闭。右键托盘菜单勾选“温度监控”后，主程序会把内嵌的辅助进程和 DLL 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<载荷 SHA-256>\` 并启动独立的 `WindowsMonitor.SensorHost.exe`；已有有效载荷直接复用，损坏或缺失会被重新写入并校验。普通权限下可读取 GPU 温度；要读取 CPU 温度，请再选择“以管理员身份重启温度监控”并确认 UAC。辅助进程退出或主程序退出后管道关闭，辅助进程随之退出。温度会显示在详情弹窗和托盘悬停提示中。
+温度监控默认关闭。右键托盘菜单勾选“温度监控”后，主程序会把内嵌的辅助进程和 DLL 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<载荷 SHA-256>\` 并启动独立的 `WindowsMonitor.SensorHost.exe`；已有有效载荷直接复用，损坏或缺失会被重新写入并校验。主程序已是管理员，辅助进程继承提升的令牌，因此启用后可直接读取 CPU 温度，不再需要单独提权。辅助进程退出或主程序退出后管道关闭，辅助进程随之退出。温度会显示在详情弹窗和托盘悬停提示中。
 
 每网卡网速和 IP 地址只在详情弹窗可见或任务栏监控开启时采样；只显示迷你条时不会额外采样网速。任务栏监控条显示已连接且速率有效的**物理网卡**的合计上传/下载速率，不把断开或尚未建立基准的网卡计入。VPN 隧道、虚拟交换机等虚拟适配器看到的流量会被承载它的物理网卡重复计数，所以合计优先只统计 `HardwareInterface` 网卡；没有可用物理网卡时（例如虚拟机）才退回为所有已连接网卡求和。详情弹窗仍逐张网卡显示。新出现的网卡、重新连接的网卡或计数器归零后会先重建基准，第一帧显示“采样中…”，下一帧才显示速率，避免把累计计数或重置误算成瞬时尖峰。IP 只显示 DAD 状态为 Preferred 且仍在有效期内的地址；IPv6 链路本地地址附带 scope id（如 `%5`）。
 
@@ -114,7 +115,7 @@ pwsh -File .\tools\release.ps1
 
 上表是关闭任务栏监控时的托盘/迷你条测量基线；打开详情时新增的网卡枚举和速率计算开销尚未单独做 10 秒实测。任务栏监控默认开启时每秒会执行一次网卡采样并为每块显示器的任务栏绘制一次；该模式的长期资源占用尚未单独测量。
 
-可选温度模块的资源开销（普通权限，仅 GPU 温度，托盘常驻，10 秒）：
+可选温度模块的资源开销（0.2.0 的普通权限、仅 GPU 温度基线；0.2.1 固定管理员后尚未重新测量）：
 
 | 进程 | 平均 CPU（单逻辑核归一化） | 工作集 | 私有字节 | 句柄 |
 |---|---:|---:|---:|---:|
@@ -153,13 +154,13 @@ docs/release.md 版本与发布流程
 
 ## 设计说明
 
-- 主程序始终普通用户权限，不安装驱动，不使用 WMI 轮询。
+- 主程序 manifest 为 `requireAdministrator`，每次启动需经 UAC 确认；不安装驱动，不使用 WMI 轮询。诊断探针、温度探针、校准和测试工具保持 `asInvoker`。
 - 托盘常驻路径只做 1 Hz 的轻量采样，不在每次采样时格式化字符串或分配大量内存。
 - GPU 和每核 PDH 查询只在详情弹窗或迷你条可见时启用；两者都关闭后关闭查询，避免为未使用的功能付出开销。
 - 每网卡网速在详情弹窗可见或任务栏监控开启时通过 IP Helper 读取，使用 LUID 匹配适配器，避免把 WFP/QoS 过滤层当成多张网卡；任务栏合计优先只统计物理网卡（`HardwareInterface`），避免 VPN 隧道/虚拟交换机与物理网卡重复计数，没有物理网卡时回退到所有已连接网卡。
 - 迷你条使用 `WS_EX_NOACTIVATE`，点击/拖动不抢当前窗口焦点；检测到全屏应用或演示模式时自动隐藏。
 - 任务栏监控条为每个 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 维护一个无激活的透明子窗口，不占用任务栏按钮；主任务栏按 `TrayNotifyWnd` 定位，Windows 11 的副任务栏没有该窗口时按 88 逻辑像素的时钟区域回退定位。
-- 温度使用独立的可选 `SensorHost.exe`，不让主程序提权；它由 .NET Framework C# 编译，使用 LibreHardwareMonitorLib，普通权限可读取 GPU 温度，CPU 温度需要管理员权限（此时 LHM 可能加载其传感器驱动）。当前未使用 NativeAOT（本机没有 .NET SDK/MSVC 链接器）。主程序把辅助进程和两个 DLL 作为 RCDATA 内嵌，按载荷哈希解包到 `%LOCALAPPDATA%`；温度功能仍依赖系统 .NET Framework 4.8。
+- 温度使用独立的可选 `SensorHost.exe`，由 .NET Framework C# 编译，使用 LibreHardwareMonitorLib（管理员权限下 LHM 可能加载其传感器驱动）。当前未使用 NativeAOT（本机没有 .NET SDK/MSVC 链接器）。主程序把辅助进程和两个 DLL 作为 RCDATA 内嵌，按载荷哈希解包到 `%LOCALAPPDATA%`；温度辅助进程由已提升的主程序启动并继承管理员令牌；温度功能仍依赖系统 .NET Framework 4.8。
 
 详见 [docs/design.md](docs/design.md)。
 

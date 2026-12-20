@@ -2,7 +2,7 @@
 
 ## 目标
 
-做一个常驻 Windows 10/11 托盘的性能监控工具，资源占用尽量小，默认不需要管理员权限或内核驱动。基础指标和可选温度功能分开，传感器不可用时明确显示“不可用”，不伪造数据。
+做一个常驻 Windows 10/11 托盘的性能监控工具，资源占用尽量小。主程序通过 UAC 确认后以管理员权限运行，不安装系统服务或内核驱动。基础指标和可选温度功能分开，传感器不可用时明确显示“不可用”，不伪造数据。
 
 ## 已确定的实现选择
 
@@ -26,7 +26,7 @@
 ## 进程与线程
 
 ```text
-WindowsMonitor.exe（普通用户权限，单进程）
+WindowsMonitor.exe（管理员权限，单进程，UAC 确认）
 ├─ UI 线程
 │  ├─ 隐藏的顶层窗口：接收 TaskbarCreated、电源、会话通知
 │  ├─ 托盘图标与右键菜单
@@ -55,7 +55,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 睡眠、锁屏或用户暂停时停止采样；恢复后重新建立基准，丢弃第一次可能产生尖峰的样本。
 - 采样线程只把最新 `Snapshot` 写入一个小型互斥保护的最新值缓冲区；UI 读取快照，不直接调用采样 API。
 - 主程序只在托盘图标、tooltip、详情弹窗、迷你条或任务栏监控条实际需要时更新对应数据。GPU 和每核 CPU 的 PDH 查询在详情弹窗或迷你条可见时打开；两者都不可见后关闭查询。每网卡网速和 IP 在详情弹窗可见或任务栏监控开启时读取；任务栏监控条只用合计速率，只显示迷你条时不启用；详情关闭且任务栏监控关闭后清空网速基准。温度辅助进程只在菜单启用温度监控后运行，关闭温度监控或退出主程序时停止。
-- 稳态不写磁盘；开机启动只改 HKCU 下的 Run 键。
+- 稳态不写磁盘；开机启动使用任务计划程序中的 `WindowsMonitor` 任务（登录时运行、最高权限），不再写 HKCU 的 Run 键。
 
 ## 托盘与详情弹窗
 
@@ -131,21 +131,21 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 
 ## 温度模块（可选，已实现）
 
-温度是唯一可能需要高权限的部分，因此与主程序隔离：
+温度读取放在独立的辅助进程中，与主程序隔离：
 
-1. 默认关闭。托盘右键菜单“温度监控”启动普通权限的 `WindowsMonitor.SensorHost.exe`；“以管理员身份重启温度监控”通过 `ShellExecuteEx` 的 `runas` 重新启动并请求 UAC。
-2. 主程序始终以普通权限运行，不加载 LibreHardwareMonitorLib，也不安装传感器驱动。
+1. 默认关闭。托盘右键菜单“温度监控”启动 `WindowsMonitor.SensorHost.exe`；主程序已通过 UAC 提升，辅助进程继承管理员令牌。仅当主进程未提升时（例如测试时用 `RunAsInvoker` 兼容层启动）才显示“以管理员身份重启温度监控”，并通过 `ShellExecuteEx` 的 `runas` 重启辅助进程。
+2. 主程序 manifest 为 `requireAdministrator`，由 UAC 确认后以管理员权限运行；不加载 LibreHardwareMonitorLib，也不安装传感器驱动。
 3. 辅助进程是 .NET Framework 4.8 C# 程序，由 Windows 自带的 `csc.exe` 编译；当前没有使用 NativeAOT（本机缺少 .NET SDK / MSVC 链接器）。它引用已放入 `third_party/librehardwaremonitor/` 的 LibreHardwareMonitorLib 0.9.4（MPL-2.0）和 HidSharp 2.1.0（Apache-2.0）。
 4. 主程序创建每个进程唯一的命名管道 `\\.\pipe\WindowsMonitor.SensorHost.<pid>.<seq>`，使用 overlapped I/O 读取；辅助进程连接后以 UTF-8 文本每秒发送 `begin` / `info elevated` / `temp` / `end` 行。主程序只解析固定字段和数字，不向辅助进程发送命令。
 5. 辅助进程选择 CPU 的 `CPU Package`（回退 `Core Average` / `Core Max`）和 GPU 的 `GPU Core`（回退 `GPU Hot Spot`），不发送几十个核心传感器。
-6. 普通权限下通常只能拿到 GPU 温度；CPU 温度需要管理员权限。非管理员连接时详情弹窗显示“CPU 温度需要管理员权限”，不伪造 CPU 温度。
+6. 主程序以管理员权限运行后，辅助进程继承提升的令牌，通常可同时读取 CPU 和 GPU 温度；仍拿不到 CPU 温度时详情弹窗显示“CPU 温度需要管理员权限”，不伪造 CPU 温度。
 7. 管道关闭后辅助进程退出；主程序退出、关闭温度监控或重新启动辅助进程时都会停止旧实例。辅助进程的资源占用单独记录在 README。
 8. 温度读不到时显示状态文本，不使用 WMI ACPI 热区冒充 CPU 核心温度；HWiNFO Shared Memory 和 NVML 直连尚未实现。
 9. 温度辅助进程、LibreHardwareMonitorLib.dll 和 HidSharp.dll 作为 RCDATA 内嵌在 `WindowsMonitor.exe` 中；启用温度时按载荷 SHA-256 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<sha256>\`，已存在文件重新校验，损坏时替换，旧载荷目录尽力清理。发布产物不再散放这三个文件。
 
 ## 版本与发布（已实现）
 
-- 根目录 `VERSION` 是 SemVer 2.0.0 版本号的唯一可写来源；CMake 生成 `wm_version.h`、Windows `VERSIONINFO` 和 `asInvoker` manifest。`FileVersion` 为四段数值，`ProductVersion` 保留完整 SemVer 字符串。
+- 根目录 `VERSION` 是 SemVer 2.0.0 版本号的唯一可写来源；CMake 生成 `wm_version.h`、Windows `VERSIONINFO` 和 `requireAdministrator` manifest（仅主程序；诊断、测试工具保持 `asInvoker`）。`FileVersion` 为四段数值，`ProductVersion` 保留完整 SemVer 字符串。每次启动主程序都有 UAC 确认。
 - Git tag 为 `v<VERSION>`；`tools/release.ps1` 默认校验工作树干净且 `HEAD` 正好带有该 tag，`-AllowDirty` 仅用于本地验证。
 - 产物为 `dist\WindowsMonitor-<version>-win-x64.exe`，附带 `SHA256SUMS` 和 `.release.json` 来源信息。脚本检查导入表只包含 Windows 系统 DLL，并在只含单个 exe 的空目录中做版本输出和温度载荷解包冒烟测试。
 - 仅本机 w64devkit 发布；代码签名、安装包、自动更新和 CI 待后续实现。
@@ -179,8 +179,8 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 
 - 可选的 SensorHost
 - LibreHardwareMonitorLib 0.9.4（NVML 直连未实现）
-- 普通权限 UI + 受限制的 IPC
-- 普通权限 GPU 温度；管理员权限可读取 CPU 温度（当前环境未用管理员权限实测）
+- 管理员权限 UI（`requireAdministrator`）+ 受限制的 IPC
+- 管理员权限下可读取 CPU 温度；辅助进程继承提升的令牌
 - 托盘菜单开关、管理员重启；温度显示在详情弹窗和 tooltip
 
 ### M5：产品化

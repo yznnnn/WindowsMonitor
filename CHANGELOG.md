@@ -2,6 +2,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
+## [0.2.1] - 2026-12-20
+
+### 变更
+
+- 主程序 manifest 从 `asInvoker` 改为 `requireAdministrator`：启动 `WindowsMonitor.exe` 时由 Windows UAC 询问，确认后主程序以管理员权限运行。诊断探针、温度探针、校准和测试程序仍然使用普通权限。
+- 开机启动从 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 改为任务计划程序中的 `WindowsMonitor` 任务：用户登录后延迟 3 秒以最高权限启动主程序；任务只允许 SYSTEM、Administrators 和当前用户修改，并在切换时清理旧的 Run 值。
+- 温度辅助进程由已提升的主程序启动，继承管理员令牌，不再需要“以管理员身份重启温度监控”才能读取 CPU 温度。
+- 发布脚本增加 `requireAdministrator` manifest 检查；CLI 冒烟通过 `RunAsInvoker` 兼容层绕过 UAC，以免本地发布脚本卡在确认框。
+
+### 注意
+
+- 每次启动主程序都会出现 UAC 提示；取消确认不会启动。
+- 开机自启由任务计划程序的最高权限任务完成，不显示 UAC 提示。
+
 ## [0.2.0] - 2026-12-19
 
 ### 新增

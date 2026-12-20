@@ -10,6 +10,11 @@ release pipeline locally, -AllowDirty skips those two release-only checks and
 records dirty=true in the provenance file.
 
 The build toolchain is w64devkit (cmake, ninja, g++ and objdump) on PATH.
+
+The main executable embeds a requireAdministrator manifest. The smoke test
+launches it with the RunAsInvoker compatibility layer only to exercise the
+non-privileged --version and --prepare-temperature entry points without a UAC
+prompt; the embedded manifest itself is checked separately.
 #>
 [CmdletBinding()]
 param(
@@ -100,6 +105,12 @@ if ($versionInfo.OriginalFilename -ne 'WindowsMonitor.exe') {
 }
 Write-Host "Version resource verified: FileVersion $expectedFileVersion, ProductVersion $version"
 
+$exeText = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($exePath))
+if (-not $exeText.Contains('requireAdministrator')) {
+    throw 'The WindowsMonitor.exe manifest does not request administrator elevation.'
+}
+Write-Host 'Manifest check passed: WindowsMonitor.exe requests requireAdministrator.'
+
 $objdumpOutput = & objdump -p $exePath
 if ($LASTEXITCODE -ne 0) {
     throw 'objdump failed while inspecting the executable imports.'
@@ -146,12 +157,17 @@ function Invoke-WindowsMonitorCli {
 
 # Copy only the executable into an otherwise empty directory. This is the
 # executable form of the single-file contract: --version and payload extraction
-# must both work without any sibling files.
+# must both work without any sibling files. The manifest requires an
+# administrator token on normal launch, so use the RunAsInvoker compatibility
+# layer just for these non-privileged CLI smoke calls.
 $smokeRoot = Join-Path ([IO.Path]::GetTempPath()) ('WindowsMonitor-release-' + [Guid]::NewGuid().ToString('N'))
+$hadCompatLayer = Test-Path Env:__COMPAT_LAYER
+$previousCompatLayer = $env:__COMPAT_LAYER
 try {
     New-Item -ItemType Directory -Path $smokeRoot -Force | Out-Null
     $smokeExe = Join-Path $smokeRoot 'WindowsMonitor.exe'
     Copy-Item -LiteralPath $exePath -Destination $smokeExe
+    $env:__COMPAT_LAYER = 'RunAsInvoker'
 
     $versionText = (Invoke-WindowsMonitorCli -Executable $smokeExe -Argument '--version' -OutputPath (Join-Path $smokeRoot 'version.txt')).Trim()
     if ($versionText -ne "WindowsMonitor $version") {
@@ -170,6 +186,11 @@ try {
     }
     Write-Host "Single-file smoke test passed: embedded temperature payload extracted to $helperPath"
 } finally {
+    if ($hadCompatLayer) {
+        $env:__COMPAT_LAYER = $previousCompatLayer
+    } else {
+        Remove-Item Env:__COMPAT_LAYER -ErrorAction SilentlyContinue
+    }
     if (Test-Path -LiteralPath $smokeRoot) {
         Remove-Item -LiteralPath $smokeRoot -Recurse -Force
     }
@@ -209,6 +230,7 @@ $metadata = [ordered]@{
     commit = $headCommit
     tag = $tagValue
     dirty = $dirtyAtEnd
+    requiresAdministrator = $true
     builtAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     compiler = "$compilerLine".Trim()
     cmake = "$cmakeLine".Trim()

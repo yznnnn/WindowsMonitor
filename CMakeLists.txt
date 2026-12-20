@@ -141,6 +141,9 @@ target_link_libraries(WindowsMonitor PRIVATE
   advapi32
   psapi
   wtsapi32
+  taskschd
+  oleaut32
+  uuid
 )
 if(MSVC)
   target_compile_options(WindowsMonitor PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)

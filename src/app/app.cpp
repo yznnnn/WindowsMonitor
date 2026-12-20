@@ -43,6 +43,19 @@ HICON CopyFallbackIcon() {
     return systemIcon != nullptr ? CopyIcon(systemIcon) : nullptr;
 }
 
+bool IsProcessElevated() {
+    HANDLE token = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) == FALSE) {
+        return false;
+    }
+    TOKEN_ELEVATION elevation{};
+    DWORD size = sizeof(elevation);
+    const BOOL got = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation),
+                                         &size);
+    CloseHandle(token);
+    return got != FALSE && elevation.TokenIsElevated != 0;
+}
+
 }  // namespace
 
 App::App(HINSTANCE instance) : instance_(instance) {}
@@ -473,7 +486,9 @@ void App::ShowContextMenu() {
                 kCommandTaskbarBar, L"在任务栏显示监控");
     AppendMenuW(menu, MF_STRING | (temperatureEnabled_ ? MF_CHECKED : MF_UNCHECKED),
                 kCommandTemperature, L"温度监控");
-    AppendMenuW(menu, MF_STRING, kCommandTemperatureElevated, L"以管理员身份重启温度监控");
+    if (!IsProcessElevated()) {
+        AppendMenuW(menu, MF_STRING, kCommandTemperatureElevated, L"以管理员身份重启温度监控");
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (IsAutostartEnabled() ? MF_CHECKED : MF_UNCHECKED),
                 kCommandAutostart, L"开机启动");

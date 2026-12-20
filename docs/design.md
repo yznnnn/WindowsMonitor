@@ -23,6 +23,18 @@
 
 严格来说 C++ 和 Rust 对这个程序的运行时效率没有可测差异。选择 C++ 是因为 Win32、PDH、COM 和托盘 API 可以直接使用，二进制没有额外运行时依赖。
 
+## 代码分层与依赖
+
+源码按职责分层，并由独立的 CMake 目标约束依赖方向：
+
+- `wm_core`：采样、指标计算、历史、硬件信息、温度 IPC/载荷、值格式化（`format.*`）和可测试的展示派生逻辑（`view_model.*`）。不引用 `platform`、`ui` 或 `app`。
+- `wm_platform`：HKCU 设置读写、任务计划开机启动、DPI/路径/全屏等 Win32 辅助。只向下依赖纯数据类型 `core/app_settings.h`。
+- `wm_ui`：主面板、托盘、迷你条、任务栏监控条、绘制、字体和主题。链接 `wm_core` 与 `wm_platform`，不依赖进程生命周期代码。
+- `WindowsMonitor`：只有 `src/app/` 中的入口和 `App` 生命周期编排，链接上述库并附带版本/UI 资源。
+- `wm_tests`：只链接 `wm_core`；`tools/` 中的探针和校准工具也只依赖 `wm_core`（校准工具另需 D3D 库）。
+
+依赖方向固定为 `app → ui → platform/core`、`ui → platform + core`，不允许反向 include。纯配置结构（`UiSettings`、`MiniBarSettings`，主题和任务栏模式使用有类型的枚举）在 `core/app_settings.h`，注册表实现留在 `platform/settings.*`。设置由 App 单一持有并一次保存整个 `UiSettings`；视图只接收只读设置，迷你条拖动后通过 `ui::kMiniBarMovedMessage` 回传位置，不直接读写注册表。界面复用的字节/速率/数值格式化和值/单位拆分在 `core/format.*`，内存占用率、温度状态、主网卡、任务栏合计网速及任务栏 GPU 选择在 `core/view_model.*`，避免不同视图各写一套判断。后台硬件清单 `HardwareInventory` 由 App 创建并持有，App 通过非阻塞的 `TryGet()` 将已发布结果作为只读输入传给视图，绘制路径不访问清单服务；结果晚于首帧时，App 用短暂的 `WM_TIMER` 轮询后主动刷新一次，暂停刷新时也能补上 CPU 型号、设备型号和温度上限。头文件只暴露实际依赖的类型；CMake 目录模块见 `cmake/`。
+
 ## 进程与线程
 
 ```text
@@ -68,15 +80,15 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 页脚左侧是 `自身开销 CPU x% · 内存 y`（点击进入自身详情），右侧是 `近 60 秒`（点击在 30/60 秒间切换）。主页趋势默认 60 秒；这个设置不影响固定显示近 30 秒的任务栏。
 - 显示设置页：主题（深色 Dracula / 浅色蓝白）、任务栏显示（全部指标 / 仅网速 / 仅硬件）、任务栏 GPU（按当前适配器列出）、刷新间隔（1 秒 / 2 秒）、曲线时间范围（30 秒 / 60 秒），底部有自身开销与版本入口。改动通过 `ui::kFlyoutActionMessage` 回传 App、立即重绘并持久化到 `HKCU\Software\WindowsMonitor`（ThemePreference / TaskbarMode / TaskbarGpu / SampleIntervalMs / PanelHistorySec）。默认 ThemePreference=2，深色 Dracula（`DraculaPalette.hpp`）；1 = 蓝白（`BlueWhitePalette.hpp`），0 是旧版“跟随 Windows 应用主题”设置，读取时继续兼容；任务栏主题始终跟随系统任务栏，独立于面板主题。
 - 详情页固定 512×608 DIP：CPU 详情有占用率趋势、处理器/封装温度信息行和最前 64 个逻辑核的逐核网格（≤32 核用 16 列，>32 核用 32 列）；内存详情有趋势、物理内存条与已用/可用、设备型号与总容量；GPU 详情有趋势、专用/共享显存、核心温度状态、驱动/CUDA；网络详情有下载/上传趋势、适配器列表；自身详情有版本、进程资源和刷新间隔/状态。
-- 点击/按键统一走按逻辑 DIP 记录的命中区，DPI 缩放后换算；悬停时可在卡片、按钮或分段选项上看到 accent 半透明高亮。绘制只使用快照、历史和设置，不查询硬件、不追加历史样本。主面板高度随 GPU 行数变化；读取 GPU 详情或暂停恢复的第一帧保留上一次的行数，避免布局闪缩。
+- 点击/按键统一走按逻辑 DIP 记录的命中区，DPI 缩放后换算；悬停时可在卡片、按钮或分段选项上看到 accent 半透明高亮。绘制只使用快照、历史、设置和 App 传入的已发布硬件信息，不查询硬件、不追加历史样本。主面板高度随 GPU 行数变化；读取 GPU 详情或暂停恢复的第一帧保留上一次的行数，避免布局闪缩。
 - 弹窗位置由锚点矩形与显示器工作区计算并 clamp，支持 Per-Monitor DPI Awareness V2；`WM_DPICHANGED` 后重新布局。关闭/失焦时通过 `ui::kFlyoutActionMessage` 通知 App 重新计算采样活跃状态。
 
 ### 历史、温度与硬件数据
 
 - `src/core/history.*` 保存带 QPC 时间戳的 `Snapshot` 历史（CPU、内存、每 GPU 按 LUID 区分、主网卡下载/上传）；`SampleHistory::Series` 按时间窗取点，1 秒与 2 秒采样都基于真实时间而非样本数，无效数据表示为 `nullopt`。`TaskbarWave` 固定 15 点：前 14 个各覆盖 2 秒并取峰值，最后一点取最新值；空桶保持缺失，绘制时断线，不画成 0。暂停/断流/恢复的长时间空档会自然断开曲线。
 - `src/core/thermal.*`：以该传感器的参考上限减读数得到余量；>30°C 绿、>15–30°C 黄、>5–15°C 橙、≤5°C 红，边界归入更热一档。无读数时首页不显示温度、任务栏显示 `—`；有读数但没有可信上限时使用中性文字。CPU 参考上限只对已知型号给出（`i9-13900HX` 为 100°C），未知型号返回空；GPU 上限来自 NVML 的核心 slow-down 温度阈值（`GpuAdapterSample::temperatureLimitC`），不使用关机/热点/显存温度，也不再把 87°C 当通用默认值。
-- `src/core/hardware_info.*`：一次性后台采集并缓存（`TryGetHardwareInfo` 供任务栏在 WMI 尚未完成时非阻塞读取）。CPU 字段来自 `Win32_Processor`；内存模组来自 `Win32_PhysicalMemory`；GPU 驱动日期与 PCI ID 来自 `Win32_VideoController`；设备型号来自 `Win32_ComputerSystem`。`Win32_Processor.MaxClockSpeed` 只当基础频率读取。读不到的字段整行省略，不用 0 代替。
-- `src/app/ui_data.*` 负责匹配 CPU Package / GPU Core 读数与上限、选择主网卡和核显/独显标签。`src/app/ui_paint.*` 提供 GDI+ 圆角矩形、线性图标、按基线排版的文字、按时间戳映射的趋势图和 D2 徽标；`src/app/theme.h` 把设计交付的两份调色板转成运行时 Palette。
+- `src/core/hardware_info.*`：`HardwareInventory` 由 App 创建并在后台一次性采集；worker 与对象共享状态，退出时不 join 可能卡在 WMI 的线程。完成后发布不可变结果，App 通过非阻塞的 `TryGet()` 读取并传入视图，WMI 未就绪时显示不可用或等待下一次刷新，绝不在绘制中阻塞等待。CPU 字段来自 `Win32_Processor`；内存模组来自 `Win32_PhysicalMemory`；GPU 驱动日期与 PCI ID 来自 `Win32_VideoController`；设备型号来自 `Win32_ComputerSystem`。`Win32_Processor.MaxClockSpeed` 只当基础频率读取。读不到的字段整行省略，不用 0 代替。
+- `src/core/view_model.*` 负责匹配 CPU Package / GPU Core 读数与上限（CPU 上限所需的硬件清单作为显式参数传入）、统一内存占用率的有效性判断，以及主网卡单卡速率 `PrimaryNetworkRate` 与任务栏整机合计 `TaskbarNetworkRate` 两套明确策略。`src/ui/ui_paint.*` 提供 GDI+ 圆角矩形、线性图标、按基线排版的文字、按时间戳映射的趋势图和 D2 徽标；`src/ui/theme.h` 把设计交付的两份调色板转成运行时 Palette。
 - 图标：`ui_paint.cpp` 按设计交付的 24×24 SVG 图标路径（1.85 描边、圆角端点/连接）重放 M/L/H/V/Q/A/Z 及相对指令；CPU、内存、GPU、温度计、网络、暂停、设置、返回、箭头等使用定稿图标。对应 SVG 原文归档在 `resources/icons/svg/`，是设计交付包（暂存于本仓库 Git 对象库）中的原始路径，未从第三方图标库取用。
 - 字体：内嵌 Inter v4.1（Text optical-size 实例，Regular 400 / Bold 700，主要用于标题、百分比、温度与网速）和 Noto Sans SC v2.004（Regular 400 / Bold 700，主要用于中文与正文）。字形子集包含界面源码实际用到的 162 个汉字、按 Jun Da `Modern Chinese Character Frequency List` 频率顺序补充的 1000 个新常用汉字（取到原始字频表第 1143 位）以及 ASCII/常用标点，约 0.99 MB；清单见 `resources/fonts/glyphs.txt` 与 `extra-frequency-1000.txt`。字体以 RCDATA 资源 201–204 内嵌，首次使用时解包到 `%LOCALAPPDATA%\WindowsMonitor\fonts` 并由 GDI+ `PrivateFontCollection` 加载；资源缺失时回退 `Segoe UI` / `Microsoft YaHei UI`。文字上升高度取自创建字体时缓存的 `FontFamily` 度量，避免通过 `Font::GetFamily` 的临时包装破坏 GDI+ 字体引用。
 - 文字渲染：GDI+ `DrawString` 在 125% / 150% 等非整数缩放下只有灰度抗锯齿，小字号粗体会发虚。主面板改用原生 GDI ClearType（`ExtTextOutW`、`CLEARTYPE_QUALITY`，像素字号按 DPI 取整，使用同一批已加载的内嵌字体）；`BeginGdiTextPass` 收集文字操作，形状/图标仍画在 GDI+ 位图上，`FlushGdiTextPass` 将 ClearType 文字叠加到同一张离屏缓冲，最后用一次 `BitBlt` 提交给窗口，避免先在窗口落下无字图形、再补文字的两次表面更新（0.3.1 的可见频闪）。任务栏是逐像素透明分层窗口，改为在临时黑白 DIB 上用 ClearType 栅格化字形、取 max(R,G,B) 作为灰度覆盖，再按预乘 alpha 合成到分层 DIB，获得 hinting 但不带彩色描边。字体资源缺失时 `BrandGdiFontsAvailable()` 返回 false，自动退回原 GDI+ 文字路径。
@@ -101,7 +113,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 使用 `EnumWindows` 枚举所有 `Shell_TrayWnd` 和 `Shell_SecondaryTrayWnd`，每个任务栏对应一个 `TaskbarBar` 条目。自动隐藏或全屏时宿主可能暂时不可见，因此枚举时不要求可见；宿主消失或不在枚举中时销毁对应窗口，新出现的任务栏会补建。
 - 每个监控条是带 `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` 的子窗口：先创建隐藏顶层 `WS_POPUP` 分层窗口，再 `SetParent` 到任务栏并设为 `WS_CHILD`。窗口由本进程拥有，不注入代码、不安装全局钩子。横向放在 `TrayNotifyWnd` 左侧（副任务栏留 88 DIP 给时钟）；窗口宽按模式为 306 / 92 / 204 DIP，高为任务栏高减上下各 2 DIP；每次采样重读宿主与通知区矩形，DPI / 任务栏宽度变化会重新定位。
 - 透明底板：使用 GDI+ 画到 32 位预乘 alpha DIB，再以 `UpdateLayeredWindow`（`ULW_ALPHA`）合成，清屏为近乎全透明以保持整条可点击；不绘制可见底板、边框或选中短线。调色板来自设计交付的 `DraculaPalette.hpp` / `BlueWhitePalette.hpp`，按 `SystemUsesLightTheme` 选择，深浅主题分别测试。若分层更新失败，回退为色键透明旧路径。
-- 全部指标布局（DIP）：CPU / GPU 两行（基线 17 / 36），标签在 x=1，占用率右对齐 x=106，温度右对齐 x=151；每行趋势线固定 15 点 x=32+2.5i、高 12.8、线宽 1.35、圆角、同色 13% 填充，使用共享历史的 `TaskbarWave`（前 14 段取 2 秒区间峰值，第 15 点为最新值）。内存表盘圆心 (183,22)、半径 17.6、线宽 2.8、自 143° 顺时针 254° 底轨（22% 透明），彩色弧长为占用率比例，中央显示整数百分比（100% 时数字字体缩至 10.6 DIP）。下载在上、上传在下，数值右端 x=268、单位起点 x=272（由 `FormatByteRate` 给出同一数值与单位）；缺失速率显示 `—`。
+- 全部指标布局（DIP）：CPU / GPU 两行（基线 17 / 36），标签在 x=1，占用率右对齐 x=106，温度右对齐 x=151；每行趋势线固定 15 点 x=32+2.5i、高 12.8、线宽 1.35、圆角、同色 13% 填充，使用共享历史的 `TaskbarWave`（前 14 段取 2 秒区间峰值，第 15 点为最新值）。内存表盘圆心 (183,22)、半径 17.6、线宽 2.8、自 143° 顺时针 254° 底轨（22% 透明），彩色弧长为占用率比例，中央显示整数百分比（100% 时数字字体缩至 10.6 DIP）。下载在上、上传在下，数值右端 x=268、单位起点 x=272（由 `FormatByteRate` 给出同一数值与单位）；速率使用 `TaskbarNetworkRate` 的物理网卡合计策略，缺失速率显示 `—`。
 - 仅硬件模式（204 DIP）显示 CPU、GPU 与内存表盘并隐藏网速；仅网速模式（92 DIP）把网速组左移到原点，数值右端 52、单位起点 56。长数值按现有换算选择合适单位；GPU 切换时读取该卡自己的历史，不继承旧卡曲线。内核显/独显的标签沿用当前适配器身份，不把 CPU 温度当核显温度。
 - 点击不激活：`WS_EX_NOACTIVATE`、`WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。左键向隐藏窗口发送被点击的监控条 HWND：面板可见时收起、隐藏时以该 bar 为锚点展开；右键直接打开显示设置页。`WM_SETCURSOR` 为手形。`TaskbarCreated`（Explorer 重启）、`WM_DISPLAYCHANGE`、每次采样都会同步任务栏列表并重建失效窗口；锁屏/睡眠只暂停采样和面板，不销毁监控条。
 - 任务栏曲线固定显示近 30 秒，不受显示设置里的 30/60 秒面板时间范围影响；暂停或采样失败时没有新快照，数值和曲线一起冻结，恢复后按 QPC 时间戳留下空白断线。纵向任务栏保留简单的纵向文本布局分支（当前环境未实测）。

@@ -2,6 +2,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 变更
+
+- 重构工程结构：源码按 `core / platform / ui / app` 分层，并拆成 `wm_core`、`wm_platform`、`wm_ui` 三个可验证单向依赖的 CMake 目标；`src/sensorhost/`、`data/calibration/`、`tools/diagnostics/`、`tools/calibration/` 各自归位。
+- 构建树统一到 `out/`：新增 `CMakePresets.json`（`vs2022`、`ninja-release`），发布脚本使用 `out/release`；移除旧的 `build*` 生成目录。
+- 复用改进：字节/速率/数值格式化和值/单位拆分集中到 `core/format.*`，内存占用率、温度状态、主网卡与任务栏 GPU 选择集中到 `core/view_model.*`；纯设置数据类型与注册表持久化分离，mini bar 复用现有圆角矩形绘制。
+- 架构收口：设置改由 App 单一持有，主题/任务栏模式改用有类型枚举并统一保存；迷你条位置通过窗口消息回传，视图不再读写注册表。后台硬件清单改为 App 持有的 `HardwareInventory`，绘制只读取已发布的只读结果，不在 UI 线程查询 WMI；worker 与对象共享状态，退出时不等待可能卡住的 WMI；托盘温度文案也复用了统一的温度与 GPU 选择规则。新增 `wm_layering` 测试，自动检查反向 include、platform 对 core 的依赖范围及 UI 对注册表实现的引用。
+
+### 修复
+
+- 任务栏网速恢复使用 `TaskbarNetworkRate` 的物理网卡合计口径，避免误用主网卡的单一速率而漏计其它已连接物理网卡；面板网卡卡和共享历史继续使用主网卡。
+- 仅网速或仅硬件任务栏模式下不采样 GPU 详情时，托盘 tooltip 仍保留 GPU 温度；后台硬件清单晚于首帧发布时，即使采样已暂停也会刷新一次依赖硬件信息的界面。
+
 ## [0.3.5] - 2026-12-20
 
 ### 修复

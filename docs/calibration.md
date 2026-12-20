@@ -4,11 +4,11 @@
 
 本轮校准补上了三块一直缺的东西：
 
-1. 一个可重复的校准工具 `wm_calibrate`（`tools/calibrate.cpp`）和配套的离线分析 /
+1. 一个可重复的校准工具 `wm_calibrate`（`tools/calibration/calibrate.cpp`）和配套的离线分析 /
    流量生成 / NVML 采样脚本（`tools/calibration/`）。工具驱动的是**生产代码里的同一个
    `wm::Sampler`**，不是另写一套采集逻辑。
 2. 对 CPU（总占用、每核）、物理内存、网速（上传 + 下载）和 GPU（占用、显存）的受控
-   对照实验。原始数据在 [`calibration-data/`](../calibration-data/)。
+   对照实验。原始数据在 [`data/calibration/`](../data/calibration/)。
 3. 校准中发现并修掉的问题（见“发现与改动”）：最实质的是**任务栏“合计网速”在 VPN /
    虚拟网卡存在时会重复计数**。
 
@@ -266,7 +266,7 @@ TCP/IP + 14 字节以太网头 + TCP 选项 ≈ 3.7–4.5%。实测下载三次 
    `TestAggregateNetworkRatesPrefersHardware`。README / design 同步更新。
 2. **新增 `Snapshot.sequence` / `Snapshot.qpc`**（`metrics.h`、`sampler.cpp`）——
    只给校准/诊断用，UI 不读。`wm_calibrate` 靠它检测新样本、对齐 QPC 时间。
-3. **新增校准工具**：`tools/calibrate.cpp`（`record` / `cpu` / `memory` / `gpu` 四个
+3. **新增校准工具**：`tools/calibration/calibrate.cpp`（`record` / `cpu` / `memory` / `gpu` 四个
    子命令，输出 JSONL）；`tools/calibration/analyze.py`、`net_traffic.py`、
    `nvml_sampler.py`；CMake 增加 `wm_calibrate` 目标和 `WM_BUILD_CALIBRATION` 选项。
 4. **校准工具的计时器设置**：最初为了 duty-cycle 的 Sleep 精度默认调用
@@ -276,7 +276,7 @@ TCP/IP + 14 字节以太网头 + TCP 选项 ≈ 3.7–4.5%。实测下载三次 
    但“工具尽量少扰动系统”是更合适的默认。
 5. **构建修复**：MinGW Makefiles 生成器会把命令里的路径改成正斜杠，而 .NET Framework
    的 `csc.exe` 解析正斜杠源文件路径会失败（原 Ninja 构建没有这个问题）。改为把
-   native 路径写进 `SensorHost.rsp` 响应文件再传给 csc（`CMakeLists.txt`）。
+    native 路径写进 `SensorHost.rsp` 响应文件再传给 csc（`cmake/SensorHost.cmake`）。
 6. **记录在案、不改代码的观察**：Realtek 计数器批量刷新；per-core PDH 之和/32 比总
    占用高 0.7–2.5pp；GPU 显存释放后延迟回落；NVML 与 PDH util 定义不同。详见各节。
 
@@ -302,29 +302,29 @@ TCP/IP + 14 字节以太网头 + TCP 选项 ≈ 3.7–4.5%。实测下载三次 
 ## 复现
 
 ```powershell
-# 构建（w64devkit + MinGW Makefiles 示例；MSVC/Ninja 也可）
+# 构建（w64devkit + Ninja 预设；MSVC 用 CMakePresets.json 的 vs2022 预设）
 $env:Path = "D:\Tools\WindowsMonitor-toolchain\w64devkit\bin;$env:Path"
-cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
+cmake --preset ninja-release
+cmake --build --preset ninja-release --parallel
+ctest --preset ninja-release
 
 # CPU：run1 是报告明细那一组；run2 重复；run3 加 --skip-sweep
-.\build\bin\wm_calibrate.exe cpu --out cpu.jsonl --baseline 8 --seconds 10 --sweep 3
+.\out\build\ninja-release\bin\wm_calibrate.exe cpu --out cpu.jsonl --baseline 8 --seconds 10 --sweep 3
 python tools\calibration\analyze.py cpu cpu.jsonl
 
 # 内存
-.\build\bin\wm_calibrate.exe memory --out memory.jsonl --sizes 512,1024,2048 --hold 8 --baseline 6
+.\out\build\ninja-release\bin\wm_calibrate.exe memory --out memory.jsonl --sizes 512,1024,2048 --hold 8 --baseline 6
 python tools\calibration\analyze.py memory memory.jsonl
 
 # 网速（终端 A：监控端；终端 B：过 ~2 s 后依次跑流量）
-.\build\bin\wm_calibrate.exe record --out net.jsonl --seconds 140 --details 0 --network 1
+.\out\build\ninja-release\bin\wm_calibrate.exe record --out net.jsonl --seconds 140 --details 0 --network 1
 python tools\calibration\net_traffic.py download --url https://repo.huaweicloud.com/ubuntu/ls-lR.gz --rate-mbps 20 --seconds 15 --out net-dl20.jsonl
 # ... 再 80/200 Mbps 下载、5/15 Mbps 上传（中间各停 4 s），命令同帮助文本
 python tools\calibration\analyze.py net net.jsonl --traffic net-dl20.jsonl --traffic net-dl80.jsonl --traffic net-dl200.jsonl --traffic net-ul5.jsonl --traffic net-ul15.jsonl
 
 # GPU（先起 NVML 采样，再跑 gpu）
 python tools\calibration\nvml_sampler.py --out nvml-gpu.jsonl --seconds 80
-.\build\bin\wm_calibrate.exe gpu --out gpu.jsonl --adapter NVIDIA --baseline 6 --seconds 12 --vram-mib 256
+.\out\build\ninja-release\bin\wm_calibrate.exe gpu --out gpu.jsonl --adapter NVIDIA --baseline 6 --seconds 12 --vram-mib 256
 python tools\calibration\analyze.py gpu gpu.jsonl --nvml nvml-gpu.jsonl
 ```
 
@@ -335,7 +335,7 @@ python tools\calibration\analyze.py gpu gpu.jsonl --nvml nvml-gpu.jsonl
 
 ## 数据文件
 
-原始数据在 [`calibration-data/`](../calibration-data/)（gzip JSONL，约 150 KB），
+原始数据在 [`data/calibration/`](../data/calibration/)（gzip JSONL，约 150 KB），
 清单与含义见该目录的 README。`analyze.py` 可以直接读解压后的文件；压缩包内
 `meta` 里有 `qpcFrequency`、CPU 型号、Windows build 等信息，可自核对。
 

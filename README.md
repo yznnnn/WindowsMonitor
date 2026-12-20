@@ -17,7 +17,7 @@
 - 右键菜单：打开详情、暂停/继续刷新、开机启动、退出
 - D2 脉冲主面板：512×608 DIP，CPU / 内存卡并排、GPU 行组、网络卡、自身开销页脚；点击卡片进入 CPU 逐核网格、内存设备信息、GPU 显存/温度/驱动/CUDA、网络适配器列表与自身开销详情。网络详情页的适配器列表按网卡分卡（序号、名称、描述、物理/虚拟类型、连接状态和各自的 IPv4/IPv6），滚轮、PageUp/PageDown 或方向键可滚动长列表。显示设置页可切换深色 Dracula（默认）/ 浅色蓝白、任务栏显示（全部指标 / 仅网速 / 仅硬件）、任务栏 GPU（默认第一块独显）、1 / 2 秒刷新间隔与 30 / 60 秒曲线时间范围；设计交付的调色板与 D2 图标已随源码收录
 - 迷你条：始终置顶、不抢焦点，显示 CPU、内存和 GPU 占用；可拖动、吸附屏幕边缘并记住位置
-- 任务栏监控条（D2 脉冲）：默认开启，306×44 DIP 透明组件显示 CPU / 选中 GPU 的占用率、温度和 15 点趋势，254° 内存圆弧表盘及主网卡下载/上传速率；可切为仅网速 92×44 或仅硬件 204×44，跟随任务栏的显示、位置、DPI 和明暗主题，左键展开/收起主面板、右键进入显示设置，不抢焦点
+- 任务栏监控条（D2 脉冲）：默认开启，306×44 DIP 透明组件显示 CPU / 选中 GPU 的占用率、温度和 15 点趋势，254° 内存圆弧表盘及物理网卡合计下载/上传速率；可切为仅网速 92×44 或仅硬件 204×44，跟随任务栏的显示、位置、DPI 和明暗主题，左键展开/收起主面板、右键进入显示设置，不抢焦点
 - 共享时间戳历史：任务栏固定近 30 秒（每 2 秒取峰值 + 最新值），面板可选 30 / 60 秒；1 秒 / 2 秒采样按真实时间计算窗口，GPU 按适配器区分历史，暂停/断流/恢复时曲线断开；温度按设备参考上限的余量分四档颜色，读不到上限时保持中性，缺读数显示 `—`
 - 内嵌字体：Inter v4.1（Regular / Bold）用于标题和数字，Noto Sans SC v2.004（Regular / Bold）用于中文和正文；子集包含界面用字、1000 个按常用频率补充的汉字及常用标点，资源约 0.99 MB，清单和 OFL 授权见 `resources/fonts/`
 - 单实例运行：第二次启动会唤起已有实例的详情弹窗
@@ -30,40 +30,40 @@
 
 ## 构建
 
-需要 Windows 10 1809+、CMake 3.24+。推荐 MSVC 2022（Desktop development with C++）：
+需要 Windows 10 1809+、CMake 3.24+。仓库根的 `CMakePresets.json` 提供 MSVC 与 Ninja 两套预设，构建树统一放在被 `.gitignore` 忽略的 `out/build/` 下。推荐 MSVC 2022（Desktop development with C++）：
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
+cmake --preset vs2022
+cmake --build --preset vs2022-release
+ctest --preset vs2022-release
 ```
-
-生成物为 `build\bin\WindowsMonitor.exe`。
 
 温度辅助进程使用 .NET Framework 4.8 自带的 `csc.exe` 编译；Windows 10/11 默认包含 .NET Framework 4.8（1809 等旧版本需另行安装）。若找不到 `csc.exe`，普通开发构建仍可生成主程序，但不会内嵌温度载荷，温度功能显示不可用；发布脚本会传 `-DWM_REQUIRE_SENSORHOST=ON`，此时找不到 `csc.exe` 会直接配置失败。LibreHardwareMonitorLib 0.9.6 及其最小依赖闭包已放在 `third_party/librehardwaremonitor/`，许可证见该目录说明。0.9.6 不再内置 WinRing0；CPU 温度使用之前需要安装官方 PawnIO 2.2.0 签名驱动，GPU 温度无需安装 PawnIO。
 
-也可以用 w64devkit 的 GCC / Ninja 构建（当前开发环境用 GCC 16.2 验证）：
+也可以用 w64devkit 的 GCC / Ninja 构建（当前开发环境用 GCC 16.2 验证）。把 w64devkit 的 `bin` 目录放到 PATH 后：
 
 ```powershell
 $env:Path = "D:\Tools\WindowsMonitor-toolchain\w64devkit\bin;$env:Path"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
+cmake --preset ninja-release
+cmake --build --preset ninja-release --parallel
+ctest --preset ninja-release
 ```
+
+`ninja-release` 预设强制内嵌温度载荷（等价于 `-DWM_REQUIRE_SENSORHOST=ON`）；`vs2022` 预设保留普通开发构建中温度载荷可选的默认行为。生成物为 `out\build\ninja-release\bin\WindowsMonitor.exe`，VS 2022 预设对应 `out\build\vs2022\bin\WindowsMonitor.exe`。
 
 ## 构建输出
 
-可执行文件统一放在 `build\bin`：
+可执行文件统一放在 `out\build\<preset>\bin`。下表以 `ninja-release` 为例：
 
 | 路径 | 用途 |
 |---|---|
-| `build\bin\WindowsMonitor.exe` | 主程序（内嵌温度辅助进程载荷与 UI 字体子集，约 6.0 MB） |
-| `build\bin\wm_probe.exe`、`build\bin\wm_temp_probe.exe` | 诊断工具 |
-| `build\bin\wm_tests.exe` | 单元测试 |
-| `build\bin\wm_calibrate.exe` | 数据校准工具（受控负载 + JSONL 记录） |
-| `build\lib\libwm_core.a` | 静态库（中间产物） |
+| `out\build\ninja-release\bin\WindowsMonitor.exe` | 主程序（内嵌温度辅助进程载荷与 UI 字体子集，约 6.0 MB） |
+| `out\build\ninja-release\bin\wm_probe.exe`、`out\build\ninja-release\bin\wm_temp_probe.exe` | 诊断工具 |
+| `out\build\ninja-release\bin\wm_tests.exe` | 单元测试 |
+| `out\build\ninja-release\bin\wm_calibrate.exe` | 数据校准工具（受控负载 + JSONL 记录） |
+| `out\build\ninja-release\lib\libwm_core.a`、`libwm_platform.a`、`libwm_ui.a` | 静态库（中间产物） |
 
-构建输出不再包含散放的 `WindowsMonitor.SensorHost.exe` 和依赖 DLL：辅助进程加 12 个 DLL 作为 RCDATA 资源内嵌在 `WindowsMonitor.exe`（以及 `wm_temp_probe.exe`）中；编译后的辅助进程和 DLL 中间文件在 `build\sensorhost`。构建中间文件仍在 `build\CMakeFiles`。MSVC 多配置生成器同样把可执行文件放到 `build\bin`。
+构建输出不再包含散放的 `WindowsMonitor.SensorHost.exe` 和依赖 DLL：辅助进程加 12 个 DLL 作为 RCDATA 资源内嵌在 `WindowsMonitor.exe`（以及 `wm_temp_probe.exe`）中；编译后的辅助进程和 DLL 中间文件在 `out\build\ninja-release\sensorhost`。构建中间文件仍在各构建树内。MSVC 多配置生成器同样把可执行文件放到 `out\build\vs2022\bin`。
 
 主程序带 Windows 版本资源和 `requireAdministrator` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.3.5.0` 和 `ProductVersion` `0.3.5`。`WindowsMonitor.exe --version` 会先请求 UAC，确认后在已连接的终端输出 `WindowsMonitor 0.3.5`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
 
@@ -77,7 +77,7 @@ git tag -a v0.3.5 -m "WindowsMonitor 0.3.5"
 pwsh -File .\tools\release.ps1
 ```
 
-脚本使用独立的 `build-release` 目录，强制内嵌温度载荷，构建并运行测试，检查 exe 的版本资源、`requireAdministrator` manifest 和 DLL 导入表（所有导入必须来自 `%SystemRoot%\System32`），再把单个 exe 放进空目录，以 `RunAsInvoker` 兼容层执行 `--version`、`--prepare-temperature` 冒烟测试（避开 UAC 阻断），最后写入：
+脚本使用独立的 `out\release` 目录，强制内嵌温度载荷，构建并运行测试，检查 exe 的版本资源、`requireAdministrator` manifest 和 DLL 导入表（所有导入必须来自 `%SystemRoot%\System32`），再把单个 exe 放进空目录，以 `RunAsInvoker` 兼容层执行 `--version`、`--prepare-temperature` 冒烟测试（避开 UAC 阻断），最后写入：
 
 - `dist\WindowsMonitor-0.3.5-win-x64.exe`：唯一需要分发的可执行文件；
 - `dist\SHA256SUMS`：该 exe 的 SHA-256；
@@ -87,8 +87,10 @@ pwsh -File .\tools\release.ps1
 
 ## 运行
 
+以下命令使用 `ninja-release` 构建树；如果使用 Visual Studio 预设，把路径中的 `ninja-release` 换成 `vs2022`。
+
 ```powershell
-.\build\bin\WindowsMonitor.exe
+.\out\build\ninja-release\bin\WindowsMonitor.exe
 ```
 
 程序没有主窗口，启动时会弹出 UAC 确认，确认后才进入托盘。Windows 11 可能把新托盘图标折叠到溢出区，请在任务栏设置里固定它。右键图标可以暂停或退出，也可以开关“显示迷你条”和“在任务栏显示监控”。
@@ -99,7 +101,7 @@ pwsh -File .\tools\release.ps1
 
 温度监控默认关闭。右键托盘菜单勾选“温度监控”后，主程序会把内嵌的辅助进程和 12 个依赖 DLL 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<载荷 SHA-256>\` 并启动独立的 `WindowsMonitor.SensorHost.exe`；已有有效载荷直接复用，损坏或缺失会被重新写入并校验。主程序已是管理员，辅助进程继承提升的令牌。**CPU 温度还需要系统安装 PawnIO 2.2.0**（官方签名驱动；只安装一次）；没有 PawnIO 时 GPU 温度仍可用，CPU 温度显示不可用。辅助进程退出或主程序退出后管道关闭，辅助进程随之退出。温度会显示在主面板卡片的温度区、任务栏监控条及对应的 CPU / GPU 详情页中。
 
-每网卡网速和 IP 地址只在详情弹窗可见或任务栏监控开启时采样；只显示迷你条时不会额外采样网速。任务栏监控条显示已连接且速率有效的**物理网卡**的合计上传/下载速率，不把断开或尚未建立基准的网卡计入。VPN 隧道、虚拟交换机等虚拟适配器看到的流量会被承载它的物理网卡重复计数，所以合计优先只统计 `HardwareInterface` 网卡；没有可用物理网卡时（例如虚拟机）才退回为所有已连接网卡求和。详情弹窗仍逐张网卡显示。新出现的网卡、重新连接的网卡或计数器归零后会先重建基准，第一帧显示“采样中…”，下一帧才显示速率，避免把累计计数或重置误算成瞬时尖峰。IP 只显示 DAD 状态为 Preferred 且仍在有效期内的地址；IPv6 链路本地地址附带 scope id（如 `%5`）。
+每网卡网速和 IP 地址只在详情弹窗可见或任务栏处于非“仅硬件”模式时采样；只显示迷你条时不会额外采样网速。任务栏监控条显示已连接且速率有效的**物理网卡**的合计上传/下载速率，不把断开或尚未建立基准的网卡计入。VPN 隧道、虚拟交换机等虚拟适配器看到的流量会被承载它的物理网卡重复计数，所以合计优先只统计 `HardwareInterface` 网卡；没有可用物理网卡时（例如虚拟机）才退回为所有已连接网卡求和。详情弹窗仍逐张网卡显示。新出现的网卡、重新连接的网卡或计数器归零后会先重建基准，第一帧显示“采样中…”，下一帧才显示速率，避免把累计计数或重置误算成瞬时尖峰。IP 只显示 DAD 状态为 Preferred 且仍在有效期内的地址；IPv6 链路本地地址附带 scope id（如 `%5`）。
 
 ## 资源实测
 
@@ -128,13 +130,13 @@ pwsh -File .\tools\release.ps1
 诊断工具（不是常驻程序）：
 
 ```powershell
-.\build\bin\wm_probe.exe
+.\out\build\ninja-release\bin\wm_probe.exe
 ```
 
 它会等待约 1 秒后打印逻辑核数量、每核占用率、每个 GPU 适配器的占用/显存/驱动版本/短版本号/CUDA 版本，以及每张网卡的连接状态、IPv4/IPv6 地址和接收/发送速率，用于验证 PDH/DXGI/SetupAPI/NVML/IP Helper 是否在当前机器上可用。
 
 ```powershell
-.\build\bin\wm_temp_probe.exe
+.\out\build\ninja-release\bin\wm_temp_probe.exe
 ```
 
 它会启动普通权限的 SensorHost，等待约 3.5 秒后打印温度读数；普通权限下通常只有 GPU 温度。
@@ -142,16 +144,25 @@ pwsh -File .\tools\release.ps1
 ## 代码结构
 
 ```text
-src/core/      采样、快照、CPU/内存/网速计算、每核/GPU PDH 采集、每网卡 IP Helper 采集、温度管道客户端
-src/app/       托盘、详情弹窗、迷你条、每显示器任务栏监控条、设置、单实例、开机启动、Win32 工具
-sensorhost/    C# 温度辅助进程源码
-third_party/   LibreHardwareMonitorLib 0.9.6 等依赖及许可证
-tests/         核心计算、网速速率计算和快照缓冲区测试
-tools/         诊断探针（wm_probe、wm_temp_probe）、校准工具、release.ps1 发布脚本
-docs/design.md 架构、约束和后续阶段
-docs/calibration.md 数据校准报告
-docs/release.md 版本与发布流程
+CMakeLists.txt        顶层构建入口；每个源码层在自己的 CMakeLists.txt 里定义目标
+CMakePresets.json     Visual Studio 2022 / Ninja 配置、构建和测试预设
+cmake/                版本解析、编译选项、资源生成、温度辅助进程嵌入模块与 .in 模板
+src/core/             采样、快照、CPU/内存/网速计算、GPU/网卡详情、温度 IPC、格式化与展示派生逻辑
+src/platform/         HKCU 设置、开机启动任务、DPI/路径/全屏等 Win32 辅助
+src/ui/               主面板、托盘、迷你条、任务栏监控条、绘制、字体与主题
+src/app/              进程入口、单实例、消息循环与整体生命周期
+src/sensorhost/       C# 温度辅助进程源码
+third_party/          LibreHardwareMonitorLib 0.9.6 等依赖及许可证
+tests/                核心计算、历史/快照、格式化、视图模型、温度载荷与源码分层检查
+tools/release.ps1     版本校验与单文件发布脚本
+tools/diagnostics/    诊断探针（wm_probe、wm_temp_probe）
+tools/calibration/    校准工具（wm_calibrate）及离线分析、流量生成、NVML 采样脚本
+data/calibration/     校准报告使用的原始 gzip JSONL 数据
+resources/            字体、图标与 manifest 资源
+docs/                 架构设计、数据校准报告、版本与发布流程
 ```
+
+模块依赖是单向的：`app → ui → platform/core`，`ui → platform + core`；`core` 不引用 `platform`、`ui` 或 `app`，也不链接界面库。`tests` 只链接 `wm_core`。纯数据类型放在 `core/app_settings.h`，注册表读写在 `platform/settings.h`；跨界面复用的字节/速率/数值格式化和 `MemoryUsagePercent`、网速与温度选择规则各只有一份实现。App 持有设置和后台硬件清单，视图只接收只读状态并通过窗口消息回传用户意图，不在绘制路径读写注册表或查询 WMI。详见 [docs/design.md](docs/design.md)。
 
 ## 设计说明
 
@@ -167,10 +178,10 @@ docs/release.md 版本与发布流程
 
 ## 数据校准
 
-`wm_calibrate` 驱动生产代码同一个 `wm::Sampler`，用已知 CPU 负载、固定内存分配、限速流量和 D3D11 compute 负载做受控对照；`tools/calibration/` 提供离线分析、流量生成和 NVML 采样脚本。方法、结果与限制见 [docs/calibration.md](docs/calibration.md)，原始数据在 [calibration-data/](calibration-data/)。
+`wm_calibrate` 驱动生产代码同一个 `wm::Sampler`，用已知 CPU 负载、固定内存分配、限速流量和 D3D11 compute 负载做受控对照；`tools/calibration/` 提供离线分析、流量生成和 NVML 采样脚本。方法、结果与限制见 [docs/calibration.md](docs/calibration.md)，原始数据在 [data/calibration/](data/calibration/)。
 
 ```powershell
-.\build\bin\wm_calibrate.exe cpu --out cpu.jsonl --baseline 8 --seconds 10 --sweep 3
+.\out\build\ninja-release\bin\wm_calibrate.exe cpu --out cpu.jsonl --baseline 8 --seconds 10 --sweep 3
 python tools\calibration\analyze.py cpu cpu.jsonl
 ```
 

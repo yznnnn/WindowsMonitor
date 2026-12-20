@@ -64,7 +64,7 @@ pwsh -File .\tools\release.ps1
 - 把只有 `WindowsMonitor.exe` 的空目录里的 exe 复制到临时目录，用 `RunAsInvoker` 兼容层运行 `--version` 和 `--prepare-temperature`，确认版本输出和温度载荷解包不依赖旁边文件；兼容层只用于不让 UAC 卡住本地冒烟，正常启动仍走 `requireAdministrator`；
 - 写入 `dist` 并生成校验和、元数据。
 
-默认使用独立的 `build-release` 构建目录，产物在 `dist`；两者都被 `.gitignore` 忽略。
+默认使用独立的 `out\release` 构建目录，产物在 `dist`；`out/` 与 `dist/` 都被 `.gitignore` 忽略，开发/预设构建位于 `out/build/<preset>`。
 
 ## 手工冒烟检查
 

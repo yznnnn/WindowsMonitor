@@ -4,6 +4,12 @@ target_link_libraries(wm_tests PRIVATE wm_core)
 wm_apply_compile_options(wm_tests)
 add_test(NAME wm_tests COMMAND wm_tests)
 
+add_test(
+  NAME wm_layering
+  COMMAND "${CMAKE_COMMAND}"
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/check_layering.cmake")
+
 # Keep the embedded-payload extraction test self-contained in the build tree.
 # This also keeps ctest working when the system temp directory is less
 # permissive than the build directory (for example in a confined runner).

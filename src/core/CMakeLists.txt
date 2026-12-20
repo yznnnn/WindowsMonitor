@@ -5,6 +5,7 @@ add_library(wm_core STATIC
   history.cpp
   metrics.cpp
   network.cpp
+  sampling_policy.cpp
   sampler.cpp
   temperature_client.cpp
   temperature_payload.cpp

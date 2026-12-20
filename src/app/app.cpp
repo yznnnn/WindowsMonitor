@@ -11,6 +11,7 @@
 #include "ui/ui_fonts.h"
 #include "platform/win32_utils.h"
 #include "core/hardware_info.h"
+#include "core/sampling_policy.h"
 #include "core/sampler.h"
 #include "core/temperature_client.h"
 #include "core/view_model.h"
@@ -693,16 +694,11 @@ void App::UpdateBarsAndDetails() {
     }
 
     if (sampler_) {
-        // The GPU rows in the taskbar (all / hardware-only modes) need the
-        // on-demand GPU detail collector. The network-only mode does not.
-        const bool taskbarNeedsDetails =
-            taskbarVisible && uiSettings_.taskbarMode != TaskbarMode::NetworkOnly;
-        const bool detailsActive =
-            flyoutVisible || (miniBarSettings_.enabled && !fullscreen) || taskbarNeedsDetails;
-        sampler_->SetDetailsActive(detailsActive);
-        const bool taskbarNeedsNetwork =
-            taskbarVisible && uiSettings_.taskbarMode != TaskbarMode::HardwareOnly;
-        sampler_->SetNetworkActive(flyoutVisible || taskbarNeedsNetwork);
+        const SamplingPlan plan =
+            BuildSamplingPlan(flyoutVisible, miniBarSettings_.enabled && !fullscreen,
+                              taskbarVisible, uiSettings_.taskbarMode);
+        sampler_->SetDetailsActive(plan.detailsActive);
+        sampler_->SetNetworkActive(plan.networkActive);
     }
 }
 

@@ -39,7 +39,7 @@
 - 内存：63.75 GiB。
 - GPU：Intel UHD Graphics + NVIDIA GeForce RTX 4060 Laptop GPU（7957 MiB dedicated）；
   通过 NVML（`nvml.dll`）独立对照。
-- 网卡：Realtek PCIe GbE（已连接，局域网 IPv4 已脱敏，1 GbE）；WLAN 断开；另有 `tun0` 隧道
+- 网卡：Realtek PCIe GbE（已连接，1 GbE；局域网 IPv4 已脱敏）；WLAN 断开；另有 `tun0` 隧道
   和两个 Hyper-V `vEthernet` 虚拟适配器。
 - 工具链：w64devkit GCC 16.2 + CMake + MinGW Makefiles。构建命令见 README。
 - 测量期间 `wm_calibrate` 默认不调用 `timeBeginPeriod`（见“发现与改动”第 4 条）。
@@ -303,7 +303,7 @@ TCP/IP + 14 字节以太网头 + TCP 选项 ≈ 3.7–4.5%。实测下载三次 
 
 ```powershell
 # 构建（w64devkit + Ninja 预设；MSVC 用 CMakePresets.json 的 vs2022 预设）
-$env:Path = "D:\Tools\WindowsMonitor-toolchain\w64devkit\bin;$env:Path"
+$env:Path = "C:\path\to\w64devkit\bin;$env:Path"
 cmake --preset ninja-release
 cmake --build --preset ninja-release --parallel
 ctest --preset ninja-release

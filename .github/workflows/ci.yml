@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Windows / MSVC 2022
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake --preset vs2022 -DWM_REQUIRE_SENSORHOST=ON
+
+      - name: Build Release
+        run: cmake --build --preset vs2022-release --parallel
+
+      - name: Run tests
+        run: ctest --preset vs2022-release --output-on-failure
+
+      - name: Check release version metadata
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          $exe = "out/build/vs2022/bin/WindowsMonitor.exe"
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Build output was not found: $exe"
+          }
+          $exePath = (Resolve-Path -LiteralPath $exe).Path
+          $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exePath)
+          if ($info.ProductVersion -ne $version) {
+            throw "ProductVersion '$($info.ProductVersion)' does not match VERSION '$version'"
+          }
+          Write-Host "WindowsMonitor $version build verified"

@@ -47,7 +47,7 @@ $expectedFileVersion = "$($versionMatch.Groups['major'].Value).$($versionMatch.G
 
 foreach ($toolName in @('cmake', 'ninja', 'ctest', 'objdump', 'g++', 'git')) {
     if (-not (Get-Command $toolName -ErrorAction SilentlyContinue)) {
-        throw "$toolName was not found in PATH. Prepend the w64devkit bin directory to PATH, for example: `$env:Path = 'D:\Tools\WindowsMonitor-toolchain\w64devkit\bin;' + `$env:Path"
+        throw "$toolName was not found in PATH. Prepend the w64devkit bin directory to PATH, for example: `$env:Path = 'C:\path\to\w64devkit\bin;' + `$env:Path"
     }
 }
 
@@ -202,14 +202,44 @@ $artifactPath = Join-Path $DistDir $artifactName
 Copy-Item -LiteralPath $exePath -Destination $artifactPath -Force
 
 $artifactSha256 = (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
-$checksumLines = @(
-    foreach ($releaseExe in @(Get-ChildItem -LiteralPath $DistDir -File -Filter 'WindowsMonitor-*-win-x64.exe' | Sort-Object Name)) {
-        $hash = (Get-FileHash -LiteralPath $releaseExe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$hash  $($releaseExe.Name)"
-    }
-)
+$checksumLines = @("$artifactSha256  $artifactName")
 $checksumPath = Join-Path $DistDir 'SHA256SUMS'
 [IO.File]::WriteAllText($checksumPath, (($checksumLines -join "`n") + "`n"), [Text.Encoding]::ASCII)
+
+# Keep license material next to the binary, and provide a single archive that
+# can be attached to a GitHub Release (release attachments cannot be folders).
+$licenseArchiveName = "WindowsMonitor-$version-win-x64-licenses.zip"
+$licenseArchivePath = Join-Path $DistDir $licenseArchiveName
+$licenseFiles = @(
+    'third_party\librehardwaremonitor\LICENSE-HidSharp.txt',
+    'third_party\librehardwaremonitor\LICENSE-LibreHardwareMonitor.txt',
+    'third_party\librehardwaremonitor\LICENSE-Microsoft-MIT.txt',
+    'resources\fonts\OFL-Inter.txt',
+    'resources\fonts\OFL-NotoSansSC.txt'
+)
+$licenseBundle = Join-Path $DistDir 'license-bundle'
+if (Test-Path -LiteralPath $licenseBundle) {
+    Remove-Item -LiteralPath $licenseBundle -Recurse -Force
+}
+New-Item -ItemType Directory -Path $licenseBundle -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $licenseBundle 'LICENSE') -Force
+Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $licenseBundle 'THIRD_PARTY_NOTICES.md') -Force
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $DistDir 'LICENSE') -Force
+Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $DistDir 'THIRD_PARTY_NOTICES.md') -Force
+foreach ($relativeLicense in $licenseFiles) {
+    $sourceLicense = Join-Path $root $relativeLicense
+    if (-not (Test-Path -LiteralPath $sourceLicense -PathType Leaf)) {
+        throw "Required license text was not found: $sourceLicense"
+    }
+    $bundledLicense = Join-Path $licenseBundle $relativeLicense
+    New-Item -ItemType Directory -Path (Split-Path -Parent $bundledLicense) -Force | Out-Null
+    Copy-Item -LiteralPath $sourceLicense -Destination $bundledLicense -Force
+}
+if (Test-Path -LiteralPath $licenseArchivePath) {
+    Remove-Item -LiteralPath $licenseArchivePath -Force
+}
+Compress-Archive -Path (Join-Path $licenseBundle '*') -DestinationPath $licenseArchivePath -CompressionLevel Optimal
+Remove-Item -LiteralPath $licenseBundle -Recurse -Force
 
 $headCommit = (& git rev-parse HEAD).Trim()
 $dirtyAtEnd = @(& git status --porcelain).Count -gt 0

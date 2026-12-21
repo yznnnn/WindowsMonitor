@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+# Binary source assets and vendored binaries must not be line-ending normalized.
+*.dll binary
+*.ico binary
+*.ttf binary
+*.gz binary
+*.exe binary
+*.pdb binary
+*.zip binary

@@ -1,4 +1,4 @@
-﻿# 校准原始数据
+# 校准原始数据
 
 本目录是 `docs/calibration.md` 所用原始数据的 gzip 压缩副本，均为 JSON Lines。
 每行一个 JSON 对象：`meta` / `sample` / `phase`（以及网络流量文件的 `bucket` / `end`）。
@@ -19,3 +19,7 @@
 | `hf-ifstats.jsonl.gz` / `hf-dl20.jsonl.gz` | 10 Hz `GetIfTable2` InOctets 高频读取 + 同时 20 Mbps 下载，用于观察网卡计数器的批量更新粒度 |
 
 复现命令见 `docs/calibration.md`。重新生成后请用分析脚本核对，不要把数值当作跨机器保证。
+
+## 隐私与脱敏
+
+为便于公开审阅，报告与原始数据已脱敏：`net.jsonl.gz` 中网卡的 IPv4 地址替换为 RFC 5737 文档示例地址 `198.51.100.0/24`，IPv6 链路本地地址替换为 RFC 3849 文档前缀 `2001:db8::/32`；`docs/calibration.md` 不再列出实际局域网地址。替换只影响这些地址字符串，指标数值、样本数量和其他字段保持不变；报告硬件环境用于说明测量条件，不包含用户名或主机名。

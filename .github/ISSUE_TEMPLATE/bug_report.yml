@@ -1,0 +1,70 @@
+name: 问题报告
+description: 报告可以复现的缺陷或异常行为
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请搜索现有 Issue，并移除截图、日志和探针输出中的用户名、主机名、IP 地址等隐私信息。
+        安全漏洞请不要公开提交，改用仓库 Security 页面的私密报告渠道。
+
+  - type: input
+    id: app-version
+    attributes:
+      label: WindowsMonitor 版本
+      description: 可在详情弹窗标题、托盘“关于”或发布文件名中看到。
+      placeholder: "例如 0.3.6"
+    validations:
+      required: true
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows 版本与系统架构
+      description: 例如 Windows 11 24H2 x64；可通过 winver 查看。
+      placeholder: "Windows 11 24H2 x64"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么，对使用有什么影响？
+      placeholder: 请描述异常表现与出现频率。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 尽量提供最小、稳定的复现步骤。
+      placeholder: |
+        1. 启动……
+        2. 打开……
+        3. 观察到……
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+      description: 你认为正确的结果是什么？
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 其他环境信息
+      description: 显卡、驱动、显示缩放、主题、是否安装 PawnIO 等。请先脱敏。
+      placeholder: 可选
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 截图或日志
+      description: 可直接粘贴已脱敏的截图；不要上传完整校准数据或未脱敏的探针输出。
+      placeholder: 可选

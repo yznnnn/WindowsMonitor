@@ -2,13 +2,13 @@
 
 namespace wm {
 
-SamplingPlan BuildSamplingPlan(bool flyoutVisible, bool miniBarActive, bool taskbarBarVisible,
+SamplingPlan BuildSamplingPlan(bool flyoutVisible, bool taskbarBarVisible,
                                TaskbarMode taskbarMode) noexcept {
     const bool taskbarNeedsDetails =
         taskbarBarVisible && taskbarMode != TaskbarMode::NetworkOnly;
     const bool taskbarNeedsNetwork =
         taskbarBarVisible && taskbarMode != TaskbarMode::HardwareOnly;
-    return SamplingPlan{flyoutVisible || miniBarActive || taskbarNeedsDetails,
+    return SamplingPlan{flyoutVisible || taskbarNeedsDetails,
                         flyoutVisible || taskbarNeedsNetwork};
 }
 

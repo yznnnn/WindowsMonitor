@@ -14,7 +14,7 @@ void DrawCpuDetail(RenderContext& c) {
     UiFonts& f = c.fonts;
     const Palette& p = c.p;
     const double range = static_cast<double>(c.settings.panelHistorySec);
-    DrawGraphCard(c, 60.0f, 155.0f, L"CPU 占用率",
+    DrawGraphCard(c, 16.0f, 60.0f, 480.0f, 155.0f, L"CPU 占用率",
                   PercentStat(c.snap.cpu.valid, c.snap.cpu.percent, 1), p.cpu,
                   c.history.Series(HistorySeries::Cpu, 0, range), 100.0, L"100%");
 
@@ -92,7 +92,8 @@ void DrawRamDetail(RenderContext& c) {
     const auto memoryPercent = MemoryUsagePercent(c.snap);
     const bool valid = memoryPercent.has_value();
     const double percent = memoryPercent.value_or(0.0);
-    DrawGraphCard(c, 60.0f, 180.0f, L"内存占用率", PercentStat(valid, percent, 1), p.ram,
+    DrawGraphCard(c, 16.0f, 60.0f, 480.0f, 180.0f, L"内存占用率",
+                  PercentStat(valid, percent, 1), p.ram,
                   c.history.Series(HistorySeries::Memory, 0, range), 100.0, L"100%");
     DrawSection(c, 273.0f, L"物理内存",
                 valid ? FormatBytes(c.snap.memory.totalBytes, 1) : L"—");
@@ -137,7 +138,7 @@ void DrawGpuDetail(RenderContext& c) {
     const GpuAdapterSample& gpu = c.snap.gpus[index];
     const double range = static_cast<double>(c.settings.panelHistorySec);
     const bool utilizationValid = c.snap.detailsSampled && gpu.utilizationValid;
-    DrawGraphCard(c, 60.0f, 168.0f, L"GPU 占用率",
+    DrawGraphCard(c, 16.0f, 60.0f, 480.0f, 168.0f, L"GPU 占用率",
                   PercentStat(utilizationValid, gpu.utilizationPercent, 0), p.gpu,
                   c.history.Series(HistorySeries::Gpu,
                                    GpuHistoryKey(gpu.luidHigh, gpu.luidLow, index), range),
@@ -184,19 +185,15 @@ void DrawGpuDetail(RenderContext& c) {
     DrawInfoRows(c, 279.0f, rows, rowHeight);
 }
 
-struct NetworkAddressRow {
-    std::wstring label;
-    std::wstring value;
-    bool muted = false;
-};
-
 struct NetworkAdapterCard {
     std::wstring name;
     std::wstring description;
     std::wstring typeLabel;
     std::wstring status;
     bool connected = false;
-    std::vector<NetworkAddressRow> addresses;
+    std::wstring ipv4;
+    std::wstring ipv6;
+    std::wstring placeholder;
     float height = 0.0f;
 };
 
@@ -216,23 +213,16 @@ std::vector<NetworkAdapterCard> BuildNetworkAdapterCards(const Snapshot& snapsho
         card.connected = network.connected;
         card.status = network.connected ? L"已连接" : L"已断开";
         if (network.connected) {
-            const std::wstring ipv4 = JoinStrings(network.ipv4Addresses, L" / ");
-            const std::wstring ipv6 = JoinStrings(network.ipv6Addresses, L" / ");
-            if (!ipv4.empty()) {
-                card.addresses.push_back({L"IPv4", ipv4, false});
-            }
-            if (!ipv6.empty()) {
-                card.addresses.push_back({L"IPv6", ipv6, false});
-            }
-            if (card.addresses.empty()) {
-                card.addresses.push_back({L"IP 地址", L"无 IP 地址", true});
+            card.ipv4 = JoinStrings(network.ipv4Addresses, L" / ");
+            card.ipv6 = JoinStrings(network.ipv6Addresses, L" / ");
+            if (card.ipv4.empty() && card.ipv6.empty()) {
+                card.placeholder = L"无 IP 地址";
             }
         } else {
-            card.addresses.push_back({L"IP 地址", L"未连接", true});
+            card.placeholder = L"未连接";
         }
         card.height = kNetworkCardHeaderHeight +
-                      static_cast<float>(card.addresses.size()) * kNetworkAddressRowHeight +
-                      kNetworkCardBottomPadding;
+                      kNetworkAddressRowHeight + kNetworkCardBottomPadding;
         cards.push_back(std::move(card));
     }
     return cards;
@@ -253,6 +243,56 @@ float NetworkContentBottom(const Snapshot& snapshot) {
     return NetworkCardsBottom(BuildNetworkAdapterCards(snapshot));
 }
 
+void DrawNetworkAddressRow(RenderContext& c, const NetworkAdapterCard& card, float rowTop) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    constexpr float kLeft = 30.0f;
+    constexpr float kRight = 482.0f;
+    constexpr float kLabelGap = 7.0f;
+    constexpr float kColumnGap = 16.0f;
+    DrawSeparator(g, kLeft, rowTop, kRight, rowTop, p.rule);
+    const float baseline = rowTop + kNetworkAddressRowHeight / 2.0f + 4.8f;
+
+    if (card.ipv4.empty() && card.ipv6.empty()) {
+        const std::wstring placeholder = paint::Ellipsize(g, card.placeholder, f.info, 360.0f);
+        paint::DrawTextAt(g, L"IP 地址", f.info, p.muted, kLeft, baseline);
+        paint::DrawTextAt(g, placeholder, f.info, p.muted, kRight, baseline, paint::HAlign::Right);
+        return;
+    }
+
+    // Both families share one row: IPv4 is anchored to the left edge and IPv6
+    // to the right edge. IPv4 is capped first so long IPv6 addresses keep as
+    // much room as possible; either value ellipsizes instead of colliding.
+    const float innerWidth = kRight - kLeft;
+    const float ipv4LabelWidth = paint::MeasureText(g, L"IPv4", f.info);
+    const float ipv6LabelWidth = paint::MeasureText(g, L"IPv6", f.info);
+    float leftEnd = kLeft;
+    if (!card.ipv4.empty()) {
+        const float leftValueMax =
+            card.ipv6.empty()
+                ? innerWidth - ipv4LabelWidth - kLabelGap
+                : std::max(0.0f, (innerWidth - kColumnGap) * 0.40f - ipv4LabelWidth -
+                                      kLabelGap);
+        const std::wstring shown = paint::Ellipsize(g, card.ipv4, f.info, leftValueMax);
+        paint::DrawTextAt(g, L"IPv4", f.info, p.muted, kLeft, baseline);
+        paint::DrawTextAt(g, shown, f.info, p.white, kLeft + ipv4LabelWidth + kLabelGap,
+                          baseline);
+        leftEnd = kLeft + ipv4LabelWidth + kLabelGap + paint::MeasureText(g, shown, f.info);
+    }
+    if (!card.ipv6.empty()) {
+        const float rightValueMax =
+            card.ipv4.empty()
+                ? innerWidth - ipv6LabelWidth - kLabelGap
+                : std::max(0.0f, kRight - leftEnd - kColumnGap - ipv6LabelWidth - kLabelGap);
+        const std::wstring shown = paint::Ellipsize(g, card.ipv6, f.info, rightValueMax);
+        const float valueWidth = paint::MeasureText(g, shown, f.info);
+        paint::DrawTextAt(g, L"IPv6", f.info, p.muted, kRight - valueWidth - kLabelGap, baseline,
+                          paint::HAlign::Right);
+        paint::DrawTextAt(g, shown, f.info, p.white, kRight, baseline, paint::HAlign::Right);
+    }
+}
+
 void DrawNetworkDetail(RenderContext& c) {
     Graphics& g = c.g;
     UiFonts& f = c.fonts;
@@ -271,11 +311,13 @@ void DrawNetworkDetail(RenderContext& c) {
               Gdiplus::CombineModeReplace);
     g.TranslateTransform(0.0f, -c.networkScroll);
 
-    DrawGraphCard(c, 60.0f, 138.0f, L"下载",
+    // Download and upload share one row above the adapter list.
+    DrawGraphCard(c, kCardLeft, kNetworkGraphTop, kNetworkGraphWidth, kNetworkGraphHeight, L"下载",
                   rate.valid ? FormatByteRate(rate.receiveBytesPerSecond) : L"—", p.down,
                   c.history.Series(HistorySeries::Download, 0, range), kDownloadSparkMax,
                   L"3 MB/s");
-    DrawGraphCard(c, 208.0f, 138.0f, L"上传",
+    DrawGraphCard(c, kCardLeft + kNetworkGraphWidth + kNetworkGraphGap, kNetworkGraphTop,
+                  kNetworkGraphWidth, kNetworkGraphHeight, L"上传",
                   rate.valid ? FormatByteRate(rate.transmitBytesPerSecond) : L"—", p.up,
                   c.history.Series(HistorySeries::Upload, 0, range), kUploadSparkMax,
                   L"256 KB/s");
@@ -287,7 +329,7 @@ void DrawNetworkDetail(RenderContext& c) {
         cards.empty() ? std::wstring()
                       : L"已连接 " + std::to_wstring(connectedCount) + L" / " +
                             std::to_wstring(cards.size());
-    DrawSection(c, 377.0f, L"网络适配器", sectionTail);
+    DrawSection(c, kNetworkListTop - 14.0f, L"网络适配器", sectionTail);
 
     float y = kNetworkListTop;
     if (cards.empty()) {
@@ -299,7 +341,7 @@ void DrawNetworkDetail(RenderContext& c) {
             const NetworkAdapterCard& card = cards[i];
             DrawCard(c, 16.0f, y, 480.0f, card.height);
 
-            const float badgeTop = y + 11.0f;
+            const float badgeTop = y + 7.0f;
             paint::FillRoundedRect(g, 30.0f, badgeTop, 26.0f, 26.0f, 8.0f, p.soft);
             paint::DrawTextAt(g, std::to_wstring(i + 1), f.small, p.mid, 43.0f,
                               badgeTop + 17.5f, paint::HAlign::Center);
@@ -307,14 +349,14 @@ void DrawNetworkDetail(RenderContext& c) {
             const Color statusColor = card.connected ? p.live : p.muted;
             const float statusWidth = paint::MeasureText(g, card.status, f.small) + 20.0f;
             const float statusLeft = 482.0f - statusWidth;
-            paint::FillRoundedRect(g, statusLeft, y + 10.0f, statusWidth, 22.0f, 11.0f,
+            paint::FillRoundedRect(g, statusLeft, y + 6.0f, statusWidth, 22.0f, 11.0f,
                                    WithAlpha(statusColor, 24));
-            paint::DrawTextAt(g, card.status, f.small, statusColor, 472.0f, y + 25.0f,
+            paint::DrawTextAt(g, card.status, f.small, statusColor, 472.0f, y + 21.0f,
                               paint::HAlign::Right);
 
             const float nameMax = std::max(40.0f, statusLeft - 8.0f - 64.0f);
             paint::DrawTextAt(g, paint::Ellipsize(g, card.name, f.cardTitle, nameMax),
-                              f.cardTitle, p.white, 64.0f, y + 28.0f);
+                              f.cardTitle, p.white, 64.0f, y + 24.0f);
 
             const float typeWidth = paint::MeasureText(g, card.typeLabel, f.small);
             if (!card.description.empty()) {
@@ -322,26 +364,12 @@ void DrawNetworkDetail(RenderContext& c) {
                     std::max(40.0f, 482.0f - typeWidth - 12.0f - 64.0f);
                 paint::DrawTextAt(g,
                                   paint::Ellipsize(g, card.description, f.small, descriptionMax),
-                                  f.small, p.muted, 64.0f, y + 48.0f);
+                                  f.small, p.muted, 64.0f, y + 44.0f);
             }
-            paint::DrawTextAt(g, card.typeLabel, f.small, p.mid, 482.0f, y + 48.0f,
+            paint::DrawTextAt(g, card.typeLabel, f.small, p.mid, 482.0f, y + 44.0f,
                               paint::HAlign::Right);
 
-            for (std::size_t r = 0; r < card.addresses.size(); ++r) {
-                const float rowTop = y + kNetworkCardHeaderHeight +
-                                     static_cast<float>(r) * kNetworkAddressRowHeight;
-                DrawSeparator(g, 30.0f, rowTop, 482.0f, rowTop, p.rule);
-                const float baseline =
-                    rowTop + kNetworkAddressRowHeight / 2.0f + 4.8f;
-                const NetworkAddressRow& row = card.addresses[r];
-                const std::wstring value = paint::Ellipsize(g, row.value, f.info, 360.0f);
-                const float valueWidth = paint::MeasureText(g, value, f.info);
-                const float labelMax = std::max(40.0f, 452.0f - valueWidth - 16.0f);
-                paint::DrawTextAt(g, paint::Ellipsize(g, row.label, f.info, labelMax), f.info,
-                                  p.muted, 30.0f, baseline);
-                paint::DrawTextAt(g, value, f.info, row.muted ? p.muted : p.white, 482.0f,
-                                  baseline, paint::HAlign::Right);
-            }
+            DrawNetworkAddressRow(c, card, y + kNetworkCardHeaderHeight);
             y += card.height + kNetworkCardGap;
         }
         y -= kNetworkCardGap;

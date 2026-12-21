@@ -469,23 +469,31 @@ void DrawSection(RenderContext& c, float y, const std::wstring& title, const std
     }
 }
 
-void DrawGraphCard(RenderContext& c, float y, float height, const std::wstring& label,
-                   const std::wstring& stat, const Color& statColor,
+void DrawGraphCard(RenderContext& c, float x, float y, float width, float height,
+                   const std::wstring& label, const std::wstring& stat, const Color& statColor,
                    const std::vector<HistoryReading>& series, double maxValue,
                    const std::wstring& maxLabel) {
     Graphics& g = c.g;
     UiFonts& f = c.fonts;
     const Palette& p = c.p;
-    DrawCard(c, 16.0f, y, 480.0f, height);
-    paint::DrawTextAt(g, label, f.graphTitle, p.white, 34.0f, y + 30.0f);
-    paint::DrawTextAt(g, stat, f.graphStat, statColor, 478.0f, y + 31.0f, paint::HAlign::Right);
-    paint::DrawTextAt(g, maxLabel, f.scale, p.muted, 34.0f, y + 55.0f);
+    // 18 DIP inset keeps the full-width detail cards pixel-identical to the
+    // original layout; compact cards reuse the same rhythm in half the width.
+    const float left = x + 18.0f;
+    const float right = x + width - 18.0f;
+    DrawCard(c, x, y, width, height);
+    paint::DrawTextAt(g, label, f.graphTitle, p.white, left, y + 30.0f);
+    const float labelWidth = paint::MeasureText(g, label, f.graphTitle);
+    const float statMax = std::max(0.0f, right - left - labelWidth - 8.0f);
+    paint::DrawTextAt(g, paint::Ellipsize(g, stat, f.graphStat, statMax), f.graphStat, statColor,
+                      right, y + 31.0f, paint::HAlign::Right);
+    paint::DrawTextAt(g, maxLabel, f.scale, p.muted, left, y + 55.0f);
     const double range = static_cast<double>(c.settings.panelHistorySec);
-    paint::DrawSparkline(g, series, RectF(34.0f, y + 58.0f, 444.0f, height - 90.0f), range,
-                         maxValue, statColor, p.muted, true, 2.0f, true, c.gapSeconds);
+    paint::DrawSparkline(g, series, RectF(left, y + 58.0f, std::max(1.0f, width - 36.0f),
+                                          height - 90.0f),
+                         range, maxValue, statColor, p.muted, true, 2.0f, true, c.gapSeconds);
     paint::DrawTextAt(g, std::to_wstring(c.settings.panelHistorySec) + L" 秒前", f.note, p.muted,
-                      34.0f, y + height - 13.0f);
-    paint::DrawTextAt(g, c.paused ? L"暂停时" : L"现在", f.note, p.muted, 478.0f,
+                      left, y + height - 13.0f);
+    paint::DrawTextAt(g, c.paused ? L"暂停时" : L"现在", f.note, p.muted, right,
                       y + height - 13.0f, paint::HAlign::Right);
 }
 

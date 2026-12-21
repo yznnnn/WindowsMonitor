@@ -2,7 +2,6 @@ add_library(wm_ui STATIC
   flyout.cpp
   flyout_pages.cpp
   flyout_render.cpp
-  mini_bar.cpp
   taskbar_bar.cpp
   tray_icon.cpp
   ui_fonts.cpp

@@ -12,7 +12,7 @@ struct SamplingPlan {
     bool networkActive = false;  // per-adapter rates and IP addresses
 };
 
-SamplingPlan BuildSamplingPlan(bool flyoutVisible, bool miniBarActive, bool taskbarBarVisible,
+SamplingPlan BuildSamplingPlan(bool flyoutVisible, bool taskbarBarVisible,
                                TaskbarMode taskbarMode) noexcept;
 
 }  // namespace wm

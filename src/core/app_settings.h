@@ -4,13 +4,6 @@ namespace wm {
 
 // Pure user preference values. Storage (the HKCU registry adapter) lives in
 // src/platform/settings.h; UI components only need these plain types.
-struct MiniBarSettings {
-    bool enabled = false;
-    bool hasPosition = false;
-    int x = 0;
-    int y = 0;
-};
-
 enum class ThemePreference : int {
     FollowSystem = 0,  // Legacy record for the Windows app theme.
     Light = 1,

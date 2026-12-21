@@ -13,7 +13,6 @@ namespace wm {
 
 class Flyout;
 class HardwareInventory;
-class MiniBar;
 class Sampler;
 class TaskbarBar;
 class TemperatureClient;
@@ -34,8 +33,6 @@ private:
     static constexpr wchar_t kHiddenClassName[] = L"WindowsMonitor.HiddenWindow";
     static constexpr UINT kTrayMessage = WM_APP + 1;
     static constexpr UINT kShowMessage = WM_APP + 3;
-    static constexpr UINT kMiniBarClickMessage = WM_APP + 4;
-    static constexpr UINT kMiniBarMenuMessage = WM_APP + 5;
     static constexpr UINT kTaskbarBarClickMessage = WM_APP + 6;
     static constexpr UINT kTrayIconId = 1;
     static constexpr UINT_PTR kHardwareReadyTimerId = 1;
@@ -49,12 +46,10 @@ private:
     void OnSnapshot();
     void UpdateTray(bool forceIcon);
     void UpdateTrayIcon(bool force);
-    void ShowFlyout(const RECT* anchorOverride = nullptr, bool openSettings = false);
+    void ShowFlyout(const RECT* anchorOverride = nullptr);
     void ShowContextMenu();
     void HandleMenuCommand(UINT command);
     void SetPaused(bool paused);
-    void EnsureMiniBar();
-    void SetMiniBarEnabled(bool enabled);
     void SetTaskbarBarEnabled(bool enabled);
     void UpdateBarsAndDetails();
     void SetTemperatureEnabled(bool enabled);
@@ -79,7 +74,6 @@ private:
     std::unique_ptr<Sampler> sampler_;
     std::unique_ptr<TrayIcon> tray_;
     std::unique_ptr<Flyout> flyout_;
-    std::unique_ptr<MiniBar> miniBar_;
     std::unique_ptr<TaskbarBar> taskbarBar_;
     std::unique_ptr<TemperatureClient> temperature_;
 
@@ -95,7 +89,6 @@ private:
     bool trayIconLight_ = true;
     bool hasSnapshot_ = false;
     bool paused_ = false;
-    MiniBarSettings miniBarSettings_{};
     bool taskbarBarEnabled_ = true;
     bool temperatureEnabled_ = false;
 };

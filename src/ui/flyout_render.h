@@ -28,11 +28,19 @@ constexpr float kNetworkHeight = 134.0f;
 constexpr float kFooterHeight = 38.0f;
 constexpr float kDetailHeight = 608.0f;
 constexpr float kScrollViewportTop = 56.0f;
-constexpr float kNetworkListTop = 391.0f;
-constexpr float kNetworkCardGap = 8.0f;
-constexpr float kNetworkCardHeaderHeight = 60.0f;
-constexpr float kNetworkAddressRowHeight = 32.0f;
-constexpr float kNetworkCardBottomPadding = 8.0f;
+// The download and upload trend cards share one row, so the adapter list
+// starts right below them instead of below two stacked cards.
+constexpr float kNetworkGraphTop = 60.0f;
+constexpr float kNetworkGraphHeight = 138.0f;
+constexpr float kNetworkGraphGap = 10.0f;
+constexpr float kNetworkGraphWidth = (kCardWidth - kNetworkGraphGap) / 2.0f;
+constexpr float kNetworkListTop = 243.0f;
+// Compact adapter cards: a shorter header plus one address row shared by
+// IPv4 (anchored left) and IPv6 (anchored right).
+constexpr float kNetworkCardGap = 6.0f;
+constexpr float kNetworkCardHeaderHeight = 52.0f;
+constexpr float kNetworkAddressRowHeight = 28.0f;
+constexpr float kNetworkCardBottomPadding = 6.0f;
 constexpr float kNetworkListBottomPadding = 20.0f;
 constexpr int kMaxVisibleCores = 64;
 constexpr double kDownloadSparkMax = 3.0 * 1024.0 * 1024.0;

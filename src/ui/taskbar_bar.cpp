@@ -661,8 +661,7 @@ LRESULT TaskbarBar::HandleMessage(HWND window, UINT message, WPARAM wParam, LPAR
             return 0;
 
         case WM_RBUTTONUP:
-            // The D2 design routes right-click straight to the display
-            // settings page instead of the tray context menu.
+            // Right-click opens the same context menu as the tray icon.
             PostMessageW(owner_, menuMessage_, reinterpret_cast<WPARAM>(window), 0);
             return 0;
 

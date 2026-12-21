@@ -298,40 +298,35 @@ void TestNetworkDisplayPolicies() {
 }
 
 void TestSamplingPlan() {
-    const wm::SamplingPlan hidden = wm::BuildSamplingPlan(false, false, false,
-                                                          wm::TaskbarMode::AllMetrics);
+    const wm::SamplingPlan hidden =
+        wm::BuildSamplingPlan(false, false, wm::TaskbarMode::AllMetrics);
     Expect(!hidden.detailsActive && !hidden.networkActive,
            "hidden UI should disable both expensive collectors");
 
-    const wm::SamplingPlan all = wm::BuildSamplingPlan(false, false, true,
-                                                       wm::TaskbarMode::AllMetrics);
+    const wm::SamplingPlan all =
+        wm::BuildSamplingPlan(false, true, wm::TaskbarMode::AllMetrics);
     Expect(all.detailsActive && all.networkActive,
            "the all-metrics taskbar should need GPU details and network rates");
 
-    const wm::SamplingPlan networkOnly = wm::BuildSamplingPlan(
-        false, false, true, wm::TaskbarMode::NetworkOnly);
+    const wm::SamplingPlan networkOnly =
+        wm::BuildSamplingPlan(false, true, wm::TaskbarMode::NetworkOnly);
     Expect(!networkOnly.detailsActive && networkOnly.networkActive,
            "network-only taskbar should avoid GPU detail sampling");
 
-    const wm::SamplingPlan hardwareOnly = wm::BuildSamplingPlan(
-        false, false, true, wm::TaskbarMode::HardwareOnly);
+    const wm::SamplingPlan hardwareOnly =
+        wm::BuildSamplingPlan(false, true, wm::TaskbarMode::HardwareOnly);
     Expect(hardwareOnly.detailsActive && !hardwareOnly.networkActive,
            "hardware-only taskbar should avoid network sampling");
 
-    const wm::SamplingPlan flyout = wm::BuildSamplingPlan(true, false, false,
-                                                          wm::TaskbarMode::HardwareOnly);
+    const wm::SamplingPlan flyout =
+        wm::BuildSamplingPlan(true, false, wm::TaskbarMode::HardwareOnly);
     Expect(flyout.detailsActive && flyout.networkActive,
            "a visible flyout should always enable both collectors");
 
-    const wm::SamplingPlan miniBar = wm::BuildSamplingPlan(false, true, false,
-                                                           wm::TaskbarMode::AllMetrics);
-    Expect(miniBar.detailsActive && !miniBar.networkActive,
-           "the mini bar should need GPU details but not network rates");
-
-    const wm::SamplingPlan fullscreenMiniBar = wm::BuildSamplingPlan(
-        false, false, true, wm::TaskbarMode::NetworkOnly);
-    Expect(!fullscreenMiniBar.detailsActive && fullscreenMiniBar.networkActive,
-           "a suppressed mini bar must not keep GPU details active in network-only mode");
+    const wm::SamplingPlan flyoutNetworkOnly =
+        wm::BuildSamplingPlan(true, true, wm::TaskbarMode::NetworkOnly);
+    Expect(flyoutNetworkOnly.detailsActive && flyoutNetworkOnly.networkActive,
+           "a visible flyout should enable details even in network-only taskbar mode");
 }
 
 void TestSettingsValidation() {

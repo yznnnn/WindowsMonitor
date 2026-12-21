@@ -2,7 +2,6 @@
 
 #include "platform/autostart.h"
 #include "ui/flyout.h"
-#include "ui/mini_bar.h"
 #include "platform/settings.h"
 #include "ui/taskbar_bar.h"
 #include "ui/tray_icon.h"
@@ -34,7 +33,6 @@ enum : UINT {
     kCommandPause = 1002,
     kCommandAutostart = 1003,
     kCommandExit = 1004,
-    kCommandMiniBar = 1005,
     kCommandTemperature = 1006,
     kCommandTemperatureElevated = 1007,
     kCommandTaskbarBar = 1008,
@@ -141,7 +139,6 @@ bool App::Initialize() {
     UpdateTray(true);
     tray_->Add();
     sampler_->Start();
-    miniBarSettings_ = LoadMiniBarSettings();
     taskbarBarEnabled_ = LoadTaskbarBarEnabled();
     temperatureEnabled_ = LoadTemperatureEnabled();
     if (temperatureEnabled_) {
@@ -170,7 +167,6 @@ void App::Cleanup() {
         temperature_->Stop();
         temperature_.reset();
     }
-    miniBar_.reset();
     taskbarBar_.reset();
     flyout_.reset();
     if (hardwareInfo_) {
@@ -234,34 +230,6 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             ShowFlyout();
             return 0;
 
-        case kMiniBarClickMessage:
-            if (miniBar_ && miniBar_->IsVisible()) {
-                RECT anchor{};
-                if (GetWindowRect(miniBar_->Handle(), &anchor)) {
-                    ShowFlyout(&anchor);
-                } else {
-                    ShowFlyout();
-                }
-            } else {
-                ShowFlyout();
-            }
-            return 0;
-
-        case kMiniBarMenuMessage:
-            ShowContextMenu();
-            return 0;
-
-        case ui::kMiniBarMovedMessage: {
-            if (!miniBarSettings_.enabled) {
-                return 0;
-            }
-            miniBarSettings_.hasPosition = true;
-            miniBarSettings_.x = static_cast<int>(static_cast<INT_PTR>(wParam));
-            miniBarSettings_.y = static_cast<int>(static_cast<INT_PTR>(lParam));
-            SaveMiniBarPosition(miniBarSettings_.x, miniBarSettings_.y);
-            return 0;
-        }
-
         case kTaskbarBarClickMessage: {
             if (flyout_ && flyout_->IsVisible()) {
                 flyout_->Hide();
@@ -279,17 +247,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
-        case ui::kTaskbarSettingsMessage: {
-            const HWND barWindow = reinterpret_cast<HWND>(wParam);
-            RECT anchor{};
-            if (barWindow != nullptr && IsWindow(barWindow) &&
-                GetWindowRect(barWindow, &anchor)) {
-                ShowFlyout(&anchor, true);
-            } else {
-                ShowFlyout(nullptr, true);
-            }
+        case ui::kTaskbarMenuMessage:
+            ShowContextMenu();
             return 0;
-        }
 
         case ui::kFlyoutActionMessage:
             HandleUiAction(static_cast<int>(wParam), static_cast<int>(lParam));
@@ -324,9 +284,6 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 if (flyout_) {
                     flyout_->Hide();
                 }
-                if (miniBar_) {
-                    miniBar_->Hide();
-                }
             } else if (wParam == WTS_SESSION_UNLOCK) {
                 if (sampler_) {
                     sampler_->SetSessionSuspended(false);
@@ -341,9 +298,6 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 }
                 if (flyout_) {
                     flyout_->Hide();
-                }
-                if (miniBar_) {
-                    miniBar_->Hide();
                 }
             } else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
                 if (sampler_) {
@@ -455,7 +409,7 @@ RECT App::GetTrayAnchor(bool& anchorValid) const {
     return anchor;
 }
 
-void App::ShowFlyout(const RECT* anchorOverride, bool openSettings) {
+void App::ShowFlyout(const RECT* anchorOverride) {
     if (!flyout_) {
         return;
     }
@@ -468,7 +422,7 @@ void App::ShowFlyout(const RECT* anchorOverride, bool openSettings) {
         anchor = GetTrayAnchor(anchorValid);
     }
     flyout_->Show(latest_, paused_, history_, uiSettings_, CurrentHardwareInfo(), lightPanelTheme_,
-                  anchor, anchorValid, openSettings);
+                  anchor, anchorValid);
     UpdateBarsAndDetails();
 }
 
@@ -479,8 +433,6 @@ void App::ShowContextMenu() {
     }
     AppendMenuW(menu, MF_STRING, kCommandShow, L"打开详情");
     AppendMenuW(menu, MF_STRING, kCommandPause, paused_ ? L"继续刷新" : L"暂停刷新");
-    AppendMenuW(menu, MF_STRING | (miniBarSettings_.enabled ? MF_CHECKED : MF_UNCHECKED),
-                kCommandMiniBar, L"显示迷你条");
     AppendMenuW(menu, MF_STRING | (taskbarBarEnabled_ ? MF_CHECKED : MF_UNCHECKED),
                 kCommandTaskbarBar, L"在任务栏显示监控");
     AppendMenuW(menu, MF_STRING | (temperatureEnabled_ ? MF_CHECKED : MF_UNCHECKED),
@@ -531,10 +483,6 @@ void App::HandleMenuCommand(UINT command) {
             DestroyWindow(window_);
             break;
 
-        case kCommandMiniBar:
-            SetMiniBarEnabled(!miniBarSettings_.enabled);
-            break;
-
         case kCommandTaskbarBar:
             SetTaskbarBarEnabled(!taskbarBarEnabled_);
             break;
@@ -576,32 +524,13 @@ void App::SetPaused(bool paused) {
     UpdateBarsAndDetails();
 }
 
-void App::EnsureMiniBar() {
-    if (!miniBar_) {
-        miniBar_ = std::make_unique<MiniBar>(instance_, window_, kMiniBarClickMessage,
-                                              kMiniBarMenuMessage, miniBarSettings_);
-    }
-}
-
-void App::SetMiniBarEnabled(bool enabled) {
-    miniBarSettings_.enabled = enabled;
-    SaveMiniBarEnabled(enabled);
-    if (enabled) {
-        EnsureMiniBar();
-    } else if (miniBar_) {
-        miniBar_->Hide();
-    }
-    UpdateBarsAndDetails();
-    RefreshFlyout();
-}
-
 void App::SetTaskbarBarEnabled(bool enabled) {
     taskbarBarEnabled_ = enabled;
     SaveTaskbarBarEnabled(enabled);
     if (enabled) {
         if (!taskbarBar_) {
             taskbarBar_ = std::make_unique<TaskbarBar>(instance_, window_, kTaskbarBarClickMessage,
-                                                       ui::kTaskbarSettingsMessage);
+                                                       ui::kTaskbarMenuMessage);
         }
     } else {
         taskbarBar_.reset();
@@ -610,24 +539,13 @@ void App::SetTaskbarBarEnabled(bool enabled) {
 }
 
 void App::UpdateBarsAndDetails() {
-    const bool fullscreen = miniBarSettings_.enabled && IsFullscreenOrPresentationActive();
     const bool flyoutVisible = flyout_ && flyout_->IsVisible();
     const bool taskbarVisible = taskbarBarEnabled_;
-    if (miniBarSettings_.enabled && !fullscreen) {
-        EnsureMiniBar();
-        if (!miniBar_->IsVisible()) {
-            miniBar_->Show(latest_, paused_);
-        } else {
-            miniBar_->Update(latest_, paused_);
-        }
-    } else if (miniBar_) {
-        miniBar_->Hide();
-    }
 
     if (taskbarBarEnabled_) {
         if (!taskbarBar_) {
             taskbarBar_ = std::make_unique<TaskbarBar>(instance_, window_, kTaskbarBarClickMessage,
-                                                       ui::kTaskbarSettingsMessage);
+                                                       ui::kTaskbarMenuMessage);
         }
         taskbarBar_->Update(latest_, paused_, history_, uiSettings_, CurrentHardwareInfo(),
                             lightTaskbarTheme_);
@@ -637,8 +555,7 @@ void App::UpdateBarsAndDetails() {
 
     if (sampler_) {
         const SamplingPlan plan =
-            BuildSamplingPlan(flyoutVisible, miniBarSettings_.enabled && !fullscreen,
-                              taskbarVisible, uiSettings_.taskbarMode);
+            BuildSamplingPlan(flyoutVisible, taskbarVisible, uiSettings_.taskbarMode);
         sampler_->SetDetailsActive(plan.detailsActive);
         sampler_->SetNetworkActive(plan.networkActive);
     }

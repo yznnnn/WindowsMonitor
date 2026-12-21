@@ -1,7 +1,5 @@
 #include "platform/win32_utils.h"
 
-#include <shellapi.h>
-
 namespace wm {
 
 void EnablePerMonitorDpiAwareness() {
@@ -62,15 +60,6 @@ std::wstring GetModulePath() {
         }
         path.resize(path.size() * 2);
     }
-}
-
-bool IsFullscreenOrPresentationActive() {
-    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
-    if (FAILED(SHQueryUserNotificationState(&state))) {
-        return false;
-    }
-    return state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN ||
-           state == QUNS_PRESENTATION_MODE;
 }
 
 std::uint64_t PerformanceCounterFrequency() {

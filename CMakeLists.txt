@@ -60,7 +60,7 @@ target_compile_definitions(wm_project_options INTERFACE
 # Layered source tree:
 #   src/core/      sampling, metrics, history, hardware data, temperature IPC
 #   src/platform/  registry settings, autostart and Win32 helpers
-#   src/ui/        panels, taskbar/mini bars, painting, fonts and themes
+#   src/ui/        panels, taskbar bar, painting, fonts and themes
 #   src/app/       process entry point and application lifecycle
 add_subdirectory(src/core)
 add_subdirectory(src/platform)

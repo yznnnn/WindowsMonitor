@@ -44,7 +44,7 @@ public:
     bool EnsureCreated();
     void Show(const Snapshot& snapshot, bool paused, const SampleHistory& history,
               const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme,
-              const RECT& anchor, bool anchorValid, bool openSettings = false);
+              const RECT& anchor, bool anchorValid);
     void Hide();
     void Update(const Snapshot& snapshot, bool paused, const SampleHistory& history,
                 const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme);

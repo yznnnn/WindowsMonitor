@@ -14,8 +14,7 @@ struct HardwareInfo;
 
 // Returns the used physical-memory percentage clamped to 0..100, or nullopt
 // when the snapshot has no usable memory sample. Shared by the panel,
-// taskbar, mini bar and history sampling so "valid" means the same thing in
-// every view.
+// taskbar and history sampling so "valid" means the same thing in every view.
 std::optional<double> MemoryUsagePercent(const Snapshot& snapshot);
 
 // Display-side resolution of a sensor reading and the matching, device-specific

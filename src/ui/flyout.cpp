@@ -90,7 +90,7 @@ void Flyout::ApplyLayout(bool reposition) {
 
 void Flyout::Show(const Snapshot& snapshot, bool paused, const SampleHistory& history,
                   const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme,
-                  const RECT& anchor, bool anchorValid, bool openSettings) {
+                  const RECT& anchor, bool anchorValid) {
     if (!EnsureCreated()) {
         return;
     }
@@ -102,11 +102,8 @@ void Flyout::Show(const Snapshot& snapshot, bool paused, const SampleHistory& hi
     lightTheme_ = lightTheme;
     anchor_ = anchor;
     anchorValid_ = anchorValid;
-    page_ = openSettings ? FlyoutPage::Settings : FlyoutPage::Main;
+    page_ = FlyoutPage::Main;
     backStack_.clear();
-    if (openSettings) {
-        backStack_.push_back(FlyoutPage::Main);
-    }
     detailGpu_ = 0;
     networkScroll_ = 0.0f;
     gpuRowSlots_ = std::max<std::size_t>(1, snapshot.gpus.size());

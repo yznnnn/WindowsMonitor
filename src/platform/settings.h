@@ -5,9 +5,6 @@
 namespace wm {
 
 // HKCU\Software\WindowsMonitor. No administrator rights are required.
-MiniBarSettings LoadMiniBarSettings();
-void SaveMiniBarEnabled(bool enabled);
-void SaveMiniBarPosition(int x, int y);
 bool LoadTemperatureEnabled();
 void SaveTemperatureEnabled(bool enabled);
 // The per-monitor taskbar readout is on for new installations. Existing users

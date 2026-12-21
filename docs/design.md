@@ -30,11 +30,11 @@
 - `wm_model`：不依赖 Win32 采集器的模型层：指标计算、时间戳历史、值格式化、温度/主网卡/任务栏 GPU 选择、设置校验、采样计划和托盘 tooltip 文本。
 - `wm_collectors`：采样器、PDH/DXGI GPU 详情、WMI 硬件清单、IP Helper 网速/IP、温度管道与载荷。依赖 `wm_model`，对外封装系统库依赖。
 - `wm_platform`：HKCU 设置读写、任务计划开机启动、DPI/路径/全屏和 QPC 频率等 Win32 辅助。只依赖模型的设置类型与校验入口。
-- `wm_ui`：主面板、托盘、迷你条、任务栏监控条、绘制、字体和主题。只链接 `wm_model` 与 `wm_platform`，不依赖系统采集器或进程生命周期代码。Flyout 的窗口/输入状态在 `flyout.cpp`，页面绘制在 `flyout_pages.cpp`，公共渲染上下文与主页面在 `flyout_render.cpp`。
+- `wm_ui`：主面板、托盘、任务栏监控条、绘制、字体和主题。只链接 `wm_model` 与 `wm_platform`，不依赖系统采集器或进程生命周期代码。Flyout 的窗口/输入状态在 `flyout.cpp`，页面绘制在 `flyout_pages.cpp`，公共渲染上下文与主页面在 `flyout_render.cpp`。
 - `WindowsMonitor`：只有 `src/app/` 中的入口和 `App` 生命周期编排，组合上述库并附带版本/UI 资源。
 - `wm_model_tests` 只链接 `wm_model`；`wm_tests` 链接 `wm_collectors` 与 `wm_model`，覆盖完整链路；`tools/` 中的探针和校准工具通过 `wm_collectors` 使用采集器（校准工具另需 D3D 库）。
 
-依赖方向固定为 `app → ui → model/platform`、`app → collectors → model`，不允许反向 include，也不允许 UI 直接链接系统采集器。纯配置结构（`UiSettings`、`MiniBarSettings`，主题和任务栏模式使用有类型的枚举）在 `core/app_settings.h`，注册表实现留在 `platform/settings.*`。Registry 值和 UI 动作都经 `core/settings_update.*` 的唯一校验入口，UI 动作到设置字段的映射在 `ui/ui_actions.h`；App 只处理校验通过后的保存、刷新和采样副作用。设置由 App 单一持有并一次保存整个 `UiSettings`；视图只接收只读设置，迷你条拖动后通过 `ui::kMiniBarMovedMessage` 回传位置，不直接读写注册表。界面复用的字节/速率/数值格式化和值/单位拆分在 `core/format.*`，内存占用率、温度状态、主网卡、任务栏合计网速及任务栏 GPU 选择在 `core/view_model.*`，避免不同视图各写一套判断。后台硬件清单 `HardwareInventory` 由 App 创建并持有，App 通过非阻塞的 `TryGet()` 将已发布结果作为只读输入传给视图，绘制路径不访问清单服务；结果晚于首帧时，App 用短暂的 `WM_TIMER` 轮询后主动刷新一次，暂停刷新时也能补上 CPU 型号、设备型号和温度上限。头文件只暴露实际依赖的类型；CMake 目录模块见 `cmake/`。
+依赖方向固定为 `app → ui → model/platform`、`app → collectors → model`，不允许反向 include，也不允许 UI 直接链接系统采集器。纯配置结构（`UiSettings`，主题和任务栏模式使用有类型的枚举）在 `core/app_settings.h`，注册表实现留在 `platform/settings.*`。Registry 值和 UI 动作都经 `core/settings_update.*` 的唯一校验入口，UI 动作到设置字段的映射在 `ui/ui_actions.h`；App 只处理校验通过后的保存、刷新和采样副作用。设置由 App 单一持有并一次保存整个 `UiSettings`；视图只接收只读设置，不直接读写注册表。界面复用的字节/速率/数值格式化和值/单位拆分在 `core/format.*`，内存占用率、温度状态、主网卡、任务栏合计网速及任务栏 GPU 选择在 `core/view_model.*`，避免不同视图各写一套判断。后台硬件清单 `HardwareInventory` 由 App 创建并持有，App 通过非阻塞的 `TryGet()` 将已发布结果作为只读输入传给视图，绘制路径不访问清单服务；结果晚于首帧时，App 用短暂的 `WM_TIMER` 轮询后主动刷新一次，暂停刷新时也能补上 CPU 型号、设备型号和温度上限。头文件只暴露实际依赖的类型；CMake 目录模块见 `cmake/`。
 
 ## 进程与线程
 
@@ -44,13 +44,12 @@ WindowsMonitor.exe（管理员权限，单进程，UAC 确认）
 │  ├─ 隐藏的顶层窗口：接收 TaskbarCreated、电源、会话通知
 │  ├─ 托盘图标与右键菜单
 │  ├─ 按需创建的详情弹窗
-│  ├─ 按需创建的迷你条（始终置顶、不激活）
 │  └─ 每个任务栏一个的任务栏监控条（透明、不激活子窗口）
 └─ Sampler 线程
    ├─ CPU 总占用
    ├─ 物理内存
    ├─ 自身 CPU / 私有字节 / GDI / USER 对象
-   ├─ 详情弹窗或迷你条可见时：每核 CPU、GPU（PDH、驱动版本、NVIDIA 短版本号、CUDA 版本）
+   ├─ 详情弹窗可见或任务栏需要 GPU 详情时：每核 CPU、GPU（PDH、驱动版本、NVIDIA 短版本号、CUDA 版本）
    └─ 详情弹窗可见或任务栏监控开启时：每网卡接收/发送速率与 IP 地址（IP Helper）
 
 可选（温度功能启用时才启动）：
@@ -67,7 +66,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - CPU 和自身 CPU 使用两次累计值求差；时间间隔使用实际经过时间，不假设正好 1 秒。
 - 睡眠、锁屏或用户暂停时停止采样；恢复后重新建立基准，丢弃第一次可能产生尖峰的样本。
 - 采样线程只把最新 `Snapshot` 写入一个小型互斥保护的最新值缓冲区；UI 读取快照，不直接调用采样 API。
-- 主程序只在托盘图标、tooltip、详情弹窗、迷你条或任务栏监控条实际需要时更新对应数据。GPU 和每核 CPU 的 PDH 查询在详情弹窗或迷你条可见、或任务栏处于需要 GPU 的模式（全部指标 / 仅硬件）时打开；仅网速模式不启用 GPU 采样。每网卡网速和 IP 在详情弹窗可见或任务栏需要网速时读取；任务栏“仅硬件”模式不启用网速采样。只显示迷你条时不启用网速采样；不再需要时清空基准。温度辅助进程只在菜单启用温度监控后运行，关闭温度监控或退出主程序时停止。
+- 主程序只在托盘图标、tooltip、详情弹窗或任务栏监控条实际需要时更新对应数据。GPU 和每核 CPU 的 PDH 查询在详情弹窗可见、或任务栏处于需要 GPU 的模式（全部指标 / 仅硬件）时打开；仅网速模式不启用 GPU 采样。每网卡网速和 IP 在详情弹窗可见或任务栏需要网速时读取；任务栏“仅硬件”模式不启用网速采样；不再需要时清空基准。温度辅助进程只在菜单启用温度监控后运行，关闭温度监控或退出主程序时停止。
 - 上述界面可见性与采样开关的组合由 `core/sampling_policy.*` 的纯函数 `BuildSamplingPlan` 统一计算并有单元测试覆盖；App 只读取 `detailsActive` / `networkActive` 结果，不再内联一组分散的条件判断。
 - 稳态不写磁盘；开机启动使用任务计划程序中的 `WindowsMonitor` 任务（登录时运行、最高权限），不再写 HKCU 的 Run 键。
 
@@ -78,10 +77,10 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 标题栏包含 D2 徽标（主页面）、页面标题与返回箭头（详情/设置）、实时或暂停状态点、`1 Hz` / `0.5 Hz`、暂停/继续按钮和显示设置按钮。状态点实时使用 `live` 色，暂停使用 `hot` 色。空格切换暂停，Esc 返回上层；主页再按 Esc 收起面板。
 - CPU / 内存卡：图标、标题、箭头、大号百分比；CPU 卡右侧是温度图标与温度（有读数才显示），下方是 CPU 型号或 `已用 x / y GB`，卡片底部是带 25/50/75% 网格的渐变趋势线。CPU / 内存卡点击后分别进入占用率详情、逐核网格、物理内存与设备信息页。
 - GPU 组卡：每张 GPU 一行（92 DIP）：`GPU N`、核显/独显徽标、适配器名、右箭头、占用率（28 DIP）、温度、趋势线、显存用量。点击某行进入该卡详情页：专用/共享显存、核心温度与余量状态、驱动版本、Windows 驱动号、CUDA 版本；核显没有温度读数时显示“暂无读数”，不用 CPU 温度代替。
-- 网络卡：显示主网卡的名称（如 WLAN/以太网）、下载/上传速率与各自趋势线、IPv4/IPv6。速率、状态、地址和趋势历史都来自同一主网卡（`SelectPrimaryNetwork`）；断开后显示“已断开”，清除旧地址与速率。网络详情页展示下载/上传趋势和所有适配器；每个适配器是一张独立卡片（序号、名称、型号描述、物理/虚拟网卡类型、连接状态，以及各自的 IPv4 / IPv6 或“未连接”占位）。内容区在固定标题栏下滚动（滚轮、PageUp/PageDown、方向键、Home/End），右侧滚动条显示位置；新增 `paint::SetGdiTextClip` 把同一裁剪矩形应用到后绘制的 ClearType 文字，GDI+ 图形使用 `Graphics::SetClip`，避免滚动内容盖住标题栏。
+- 网络卡：显示主网卡的名称（如 WLAN/以太网）、下载/上传速率与各自趋势线、IPv4/IPv6。速率、状态、地址和趋势历史都来自同一主网卡（`SelectPrimaryNetwork`）；断开后显示“已断开”，清除旧地址与速率。网络详情页顶部把下载和上传趋势卡并排放在同一行（各 235×138 DIP，间距 10，y=60），下方紧接所有适配器（列表从 y=243 开始）；每个适配器是一张独立的紧凑卡片（高 86 DIP = 52 标题区 + 28 地址行 + 6 底部留白，卡片间距 6）：序号、名称、型号描述、物理/虚拟网卡类型、连接状态；IPv4 与 IPv6 合并在同一地址行，IPv4 组贴左端、IPv6 组贴右端，两族都存在时 IPv4 组最多占地址行宽度的约 40%，溢出的地址各自用省略号截断、互不碰撞；只有一族地址时仍固定在对应端，无地址或断开时显示“无 IP 地址”/“未连接”占位。内容区在固定标题栏下滚动（滚轮、PageUp/PageDown、方向键、Home/End），右侧滚动条按实际卡片总高度计算位置；`paint::SetGdiTextClip` 把同一裁剪矩形应用到后绘制的 ClearType 文字，GDI+ 图形使用 `Graphics::SetClip`，避免滚动内容盖住标题栏。
 - 页脚左侧是 `自身开销 CPU x% · 内存 y`（点击进入自身详情），右侧是 `近 60 秒`（点击在 30/60 秒间切换）。主页趋势默认 60 秒；这个设置不影响固定显示近 30 秒的任务栏。
 - 显示设置页：主题（深色 Dracula / 浅色蓝白）、任务栏显示（全部指标 / 仅网速 / 仅硬件）、任务栏 GPU（按当前适配器列出）、刷新间隔（1 秒 / 2 秒）、曲线时间范围（30 秒 / 60 秒），底部有自身开销与版本入口。改动通过 `ui::kFlyoutActionMessage` 回传 App、立即重绘并持久化到 `HKCU\Software\WindowsMonitor`（ThemePreference / TaskbarMode / TaskbarGpu / SampleIntervalMs / PanelHistorySec）。默认 ThemePreference=2，深色 Dracula（`DraculaPalette.hpp`）；1 = 蓝白（`BlueWhitePalette.hpp`），0 是旧版“跟随 Windows 应用主题”设置，读取时继续兼容；任务栏主题始终跟随系统任务栏，独立于面板主题。
-- 详情页固定 512×608 DIP：CPU 详情有占用率趋势、处理器/封装温度信息行和最前 64 个逻辑核的逐核网格（≤32 核用 16 列，>32 核用 32 列）；内存详情有趋势、物理内存条与已用/可用、设备型号与总容量；GPU 详情有趋势、专用/共享显存、核心温度状态、驱动/CUDA；网络详情有下载/上传趋势、适配器列表；自身详情有版本、进程资源和刷新间隔/状态。
+- 详情页固定 512×608 DIP：CPU 详情有占用率趋势、处理器/封装温度信息行和最前 64 个逻辑核的逐核网格（≤32 核用 16 列，>32 核用 32 列）；内存详情有趋势、物理内存条与已用/可用、设备型号与总容量；GPU 详情有趋势、专用/共享显存、核心温度状态、驱动/CUDA；网络详情有同一行并排的下载/上传趋势卡和适配器列表；自身详情有版本、进程资源和刷新间隔/状态。
 - 点击/按键统一走按逻辑 DIP 记录的命中区，DPI 缩放后换算；悬停时可在卡片、按钮或分段选项上看到 accent 半透明高亮。绘制只使用快照、历史、设置和 App 传入的已发布硬件信息，不查询硬件、不追加历史样本。主面板高度随 GPU 行数变化；读取 GPU 详情或暂停恢复的第一帧保留上一次的行数，避免布局闪缩。
 - 弹窗位置由锚点矩形与显示器工作区计算并 clamp，支持 Per-Monitor DPI Awareness V2；`WM_DPICHANGED` 后重新布局。关闭/失焦时通过 `ui::kFlyoutActionMessage` 通知 App 重新计算采样活跃状态。
 
@@ -96,19 +95,6 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 文字渲染：GDI+ `DrawString` 在 125% / 150% 等非整数缩放下只有灰度抗锯齿，小字号粗体会发虚。主面板改用原生 GDI ClearType（`ExtTextOutW`、`CLEARTYPE_QUALITY`，像素字号按 DPI 取整，使用同一批已加载的内嵌字体）；`BeginGdiTextPass` 收集文字操作，形状/图标仍画在 GDI+ 位图上，`FlushGdiTextPass` 将 ClearType 文字叠加到同一张离屏缓冲，最后用一次 `BitBlt` 提交给窗口，避免先在窗口落下无字图形、再补文字的两次表面更新（0.3.1 的可见频闪）。任务栏是逐像素透明分层窗口，改为在临时黑白 DIB 上用 ClearType 栅格化字形、取 max(R,G,B) 作为灰度覆盖，再按预乘 alpha 合成到分层 DIB，获得 hinting 但不带彩色描边。字体资源缺失时 `BrandGdiFontsAvailable()` 返回 false，自动退回原 GDI+ 文字路径。
 - GPU 采集仍在详情激活时打开 PDH、DXGI、SetupAPI 与 NVML 路径；`DetailsCollector` 额外读取 NVML 温度 slow-down 阈值、核心/显存频率与功耗。显存容量沿用 DXGI，不用会被截断的 `Win32_VideoController.AdapterRAM`。
 
-## 迷你条
-
-- 默认关闭，在托盘右键菜单中勾选“显示迷你条”后创建。
-- 无边框、始终置顶、`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`；不出现在任务栏/Alt-Tab，不抢当前焦点。
-- 固定 300×32 逻辑像素，显示 CPU、内存和 GPU 最高适配器占用率；暂停时显示暂停状态。
-- 左键点击打开详情弹窗，并按迷你条窗口矩形定位弹窗；右键打开与托盘相同的菜单。
-- 按住拖动移动位置；靠近工作区边缘时吸附；位置保存在 `HKCU\Software\WindowsMonitor`。
-- 启用状态也保存在同一注册表键，程序重启后恢复；默认关闭。
-- 支持 Per-Monitor DPI；处理 `WM_DPICHANGED` 后重新计算尺寸并吸附到工作区。
-- 使用 `SHQueryUserNotificationState` 检测全屏/演示模式，检测到时隐藏迷你条；退出全屏后下一个采样周期恢复显示。
-- 迷你条不使用 `SetParent` 注入 Explorer 任务栏，也不使用全局鼠标钩子；任务栏监控条是独立实现，见下一节。
-- 迷你条可见时显示 GPU，因此也会启用详情采样（每核 PDH 同时运行）；两者都关闭后停止详情采样。迷你条本身不会开启网速采样；任务栏监控条见下一节。
-
 ## 任务栏监控条（D2 脉冲，每显示器）
 
 - 默认开启；托盘右键菜单“在任务栏显示监控”可以开关，状态保存在 `HKCU\Software\WindowsMonitor\TaskbarBarEnabled`。显示设置里的“任务栏显示”可选全部指标 / 仅网速 / 仅硬件（`TaskbarMode`），宽度分别为 306 / 92 / 204 DIP，高度 44；任务栏 GPU 行由 `TaskbarGpu` 选择对应适配器的独立历史。默认 TaskbarGpu=-1（没有保存值）时自动使用枚举到的第一块独显，没有独显时退回第一块适配器；用户在显示设置里点选后会保存明确的适配器索引。主面板显存用量数字后始终带单位，例如 `481.6 MB / 7.8 GB`。
@@ -117,7 +103,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 透明底板：使用 GDI+ 画到 32 位预乘 alpha DIB，再以 `UpdateLayeredWindow`（`ULW_ALPHA`）合成，清屏为近乎全透明以保持整条可点击；不绘制可见底板、边框或选中短线。调色板来自设计交付的 `DraculaPalette.hpp` / `BlueWhitePalette.hpp`，按 `SystemUsesLightTheme` 选择，深浅主题分别测试。若分层更新失败，回退为色键透明旧路径。
 - 全部指标布局（DIP）：CPU / GPU 两行（基线 17 / 36），标签在 x=1，占用率右对齐 x=106，温度右对齐 x=151；每行趋势线固定 15 点 x=32+2.5i、高 12.8、线宽 1.35、圆角、同色 13% 填充，使用共享历史的 `TaskbarWave`（前 14 段取 2 秒区间峰值，第 15 点为最新值）。内存表盘圆心 (183,22)、半径 17.6、线宽 2.8、自 143° 顺时针 254° 底轨（22% 透明），彩色弧长为占用率比例，中央显示整数百分比（100% 时数字字体缩至 10.6 DIP）。下载在上、上传在下，数值右端 x=268、单位起点 x=272（由 `FormatByteRate` 给出同一数值与单位）；速率使用 `TaskbarNetworkRate` 的物理网卡合计策略，缺失速率显示 `—`。
 - 仅硬件模式（204 DIP）显示 CPU、GPU 与内存表盘并隐藏网速；仅网速模式（92 DIP）把网速组左移到原点，数值右端 52、单位起点 56。长数值按现有换算选择合适单位；GPU 切换时读取该卡自己的历史，不继承旧卡曲线。内核显/独显的标签沿用当前适配器身份，不把 CPU 温度当核显温度。
-- 点击不激活：`WS_EX_NOACTIVATE`、`WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。左键向隐藏窗口发送被点击的监控条 HWND：面板可见时收起、隐藏时以该 bar 为锚点展开；右键直接打开显示设置页。`WM_SETCURSOR` 为手形。`TaskbarCreated`（Explorer 重启）、`WM_DISPLAYCHANGE`、每次采样都会同步任务栏列表并重建失效窗口；锁屏/睡眠只暂停采样和面板，不销毁监控条。
+- 点击不激活：`WS_EX_NOACTIVATE`、`WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。左键向隐藏窗口发送被点击的监控条 HWND：面板可见时收起、隐藏时以该 bar 为锚点展开；右键向隐藏窗口发送菜单请求，打开与托盘图标相同的右键菜单（`ShowContextMenu`，包含打开详情、暂停/继续刷新、任务栏显示监控、温度监控、开机启动、关于和退出），不再直接跳到显示设置页；设置页仍可通过主面板右上角齿轮进入。`WM_SETCURSOR` 为手形。`TaskbarCreated`（Explorer 重启）、`WM_DISPLAYCHANGE`、每次采样都会同步任务栏列表并重建失效窗口；锁屏/睡眠只暂停采样和面板，不销毁监控条。
 - 任务栏曲线固定显示近 30 秒，不受显示设置里的 30/60 秒面板时间范围影响；暂停或采样失败时没有新快照，数值和曲线一起冻结，恢复后按 QPC 时间戳留下空白断线。纵向任务栏保留简单的纵向文本布局分支（当前环境未实测）。
 - 该方案依赖 Explorer 的任务栏窗口类及 `TrayNotifyWnd` 布局，不是公开扩展接口。Windows 11 副任务栏的 88 逻辑像素是经验回退值；若系统任务栏布局大幅变化，可能需要调整 `TaskbarBar` 中的定位。
 
@@ -134,7 +120,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - GPU Engine 实例先去掉进程前缀，按 `luid + phys + engine + engtype` 分组，对同组进程求和并限制到 0–100，再取最忙引擎作为适配器整体利用率。
 - 专用/共享显存按 LUID 累加到对应适配器；专用显存总量来自 DXGI。
 - 缺失计数器时显示“不可用”，不伪造 0%。
-- GPU 采集在详情弹窗或迷你条可见时才打开 PDH 查询，并重新执行 DXGI、SetupAPI 与 NVIDIA NVML 信息枚举；两者都关闭后释放。
+- GPU 采集在详情弹窗可见或任务栏处于需要 GPU 详情的模式（全部指标 / 仅硬件）时才打开 PDH 查询，并重新执行 DXGI、SetupAPI 与 NVIDIA NVML 信息枚举；不再需要后释放。
 - 温度不通过 PDH 获取，而是由可选的 `WindowsMonitor.SensorHost.exe` 单独读取；未启用温度监控时显示“不可用”。
 
 ## 每核 CPU
@@ -142,7 +128,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 使用 PDH `\Processor Information(*)\% Processor Time`。
 - 实例名形如 `0,5`，按处理器组和逻辑索引排序，跳过 `_Total`。
 - 某些空闲/停靠核心可能返回 `PDH_CSTATUS_INVALID_DATA`；此时该核心本次显示 0%，保持核心数量和位置稳定。
-- 只在详情弹窗或迷你条可见时采样。
+- 只在详情弹窗可见或任务栏处于需要 GPU 详情的模式（全部指标 / 仅硬件）时采样。
 
 ## 每网卡实时网速与 IP 地址
 
@@ -154,7 +140,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 新网卡、重连网卡、计数器回退、非正或过短（小于 0.2 秒）的时间间隔都会使该帧速率无效并重建基准；暂停、锁屏、睡眠或详情关闭且任务栏监控关闭时清空基准，恢复后第一帧不显示尖峰。
 - 列表先按连接状态、再按 LUID 排序，保持同一会话内的相对稳定；若两个适配器的友好名称相同，界面附加适配器描述用于区分。
 - 已连接网卡第二行显示 `IPv4 ... · IPv6 ...`，IPv4 在前；同族多个地址以 ` / ` 连接，过长时末尾省略。已连接但没有首选地址时显示“无 IP 地址”；已断开网卡只显示名称和“已断开”，不占用 IP/速率行。
-- 只在详情弹窗可见或任务栏监控开启时采样；只显示迷你条时不启用，保持托盘常驻路径轻量。
+- 只在详情弹窗可见或任务栏监控处于非“仅硬件”模式时采样，保持托盘常驻路径轻量。
 
 ## 温度模块（可选，已实现）
 
@@ -184,7 +170,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 
 - 每核 CPU（PDH `Processor Information`）
 - 提交内存数据已采集，界面详情待接入
-- 迷你条开关和位置已保存到 HKCU；通用设置窗口（待实现）
+- 通用设置窗口（待实现）
 
 ### M2：GPU（已实现）
 
@@ -193,15 +179,6 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - PDH `GPU Adapter Memory`：Dedicated / Shared Usage
 - 缺失计数器时显示“不可用”
 - 可选 NVML 交叉验证（后续；不能与 PDH 重复相加）
-
-### M3：迷你条（已实现）
-
-- 置顶、无边框、不抢焦点的文字条
-- 吸附任务栏上方或屏幕顶部
-- 单组位置记忆、DPI、全屏隐藏；每显示器独立位置记忆待实现
-- 不使用 `SetParent` 注入 Explorer 任务栏
-- 托盘菜单开关；左键详情、右键菜单；拖动移动
-- 注册表设置：`MiniBarEnabled`、`MiniBarX`、`MiniBarY`
 
 ### M4：温度辅助进程（已实现，非 NativeAOT）
 

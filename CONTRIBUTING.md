@@ -17,7 +17,7 @@
 
 ```text
 feat(metrics): 新增每核 CPU 与 GPU PDH 监控
-feat(ui): 新增可选置顶迷你条
+feat(ui): 网络详情页并排显示下载与上传趋势
 feat(temp): 新增可选 LibreHardwareMonitor 温度辅助进程
 build: 将可运行产物统一输出到 out/build/<preset>/bin
 docs: 补充提交信息规范

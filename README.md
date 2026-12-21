@@ -1,27 +1,26 @@
 # WindowsMonitor
 
-一个面向 Windows 10/11 的低占用托盘性能监控工具。原生 C++20 / Win32，默认 1 Hz（可设 2 Hz）采集 CPU、物理内存、GPU 和每网卡实时网速；D2 脉冲主面板、逐项详情与显示设置、Dracula / 蓝白双主题、透明任务栏监控条、D2 托盘图标、迷你条、暂停、开机启动和自身资源监控均可用，另提供可选的温度辅助进程。
+一个面向 Windows 10/11 的低占用托盘性能监控工具。原生 C++20 / Win32，默认 1 Hz（可设 2 Hz）采集 CPU、物理内存、GPU 和每网卡实时网速；D2 脉冲主面板、逐项详情与显示设置、Dracula / 蓝白双主题、透明任务栏监控条、D2 托盘图标、暂停、开机启动和自身资源监控均可用，另提供可选的温度辅助进程。
 
 ![WindowsMonitor 0.3.6 主面板：CPU、内存、GPU、网络与自身开销](docs/assets/windowsmonitor-main.png)
 
 > 截图来自 0.3.6 深色主题主面板；为保护隐私，图中的 IPv4/IPv6 地址已替换为文档示例地址。
 
-当前版本 `0.3.6` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.3.6-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
+当前版本 `0.3.7` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.3.7-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
 
 ## 当前功能
 
 - CPU 总占用率：`GetSystemTimes`，两次采样求差
-- 每核 CPU：PDH `Processor Information(*)\% Processor Time`，在详情弹窗或迷你条可见时采样
+- 每核 CPU：PDH `Processor Information(*)\% Processor Time`，在详情弹窗可见或任务栏处于需要 GPU 的模式（全部指标 / 仅硬件）时采样
 - 物理内存：`GlobalMemoryStatusEx`
 - GPU：DXGI 枚举适配器，PDH `GPU Engine` 聚合占用率，`GPU Adapter Memory` 读取专用/共享显存；SetupAPI 按 LUID 匹配显示适配器并读取 Windows 驱动版本。NVIDIA 适配器另通过 NVML 读取短版本号（如 `560.94`）和驱动支持的最高 CUDA 版本（如 `12.6`，不代表已安装 CUDA Toolkit）；读不到时显示对应版本不可用
 - 每网卡实时网速与 IP：IP Helper `GetAdaptersAddresses` 获取 Windows 可见的网卡列表和首选 IPv4/IPv6 单播地址，`GetIfTable2` 按 LUID 读取 64 位收发字节计数，按实际采样间隔计算每张网卡的接收/发送速率；过滤层不重复统计
 - 可选温度：独立 `WindowsMonitor.SensorHost.exe`，通过 LibreHardwareMonitorLib 0.9.6 读取 CPU/GPU 温度，经命名管道发送给主程序；CPU 温度需要单独安装 PawnIO 2.2.0 签名驱动，GPU 温度不需要
 - D2 托盘图标：内嵌主图标与深浅任务栏托盘图标，跟随系统任务栏主题
 - 左键托盘图标：打开详情弹窗
-- 右键菜单：打开详情、暂停/继续刷新、开机启动、退出
-- D2 脉冲主面板：512×608 DIP，CPU / 内存卡并排、GPU 行组、网络卡、自身开销页脚；点击卡片进入 CPU 逐核网格、内存设备信息、GPU 显存/温度/驱动/CUDA、网络适配器列表与自身开销详情。网络详情页的适配器列表按网卡分卡（序号、名称、描述、物理/虚拟类型、连接状态和各自的 IPv4/IPv6），滚轮、PageUp/PageDown 或方向键可滚动长列表。显示设置页可切换深色 Dracula（默认）/ 浅色蓝白、任务栏显示（全部指标 / 仅网速 / 仅硬件）、任务栏 GPU（默认第一块独显）、1 / 2 秒刷新间隔与 30 / 60 秒曲线时间范围；设计交付的调色板与 D2 图标已随源码收录
-- 迷你条：始终置顶、不抢焦点，显示 CPU、内存和 GPU 占用；可拖动、吸附屏幕边缘并记住位置
-- 任务栏监控条（D2 脉冲）：默认开启，306×44 DIP 透明组件显示 CPU / 选中 GPU 的占用率、温度和 15 点趋势，254° 内存圆弧表盘及物理网卡合计下载/上传速率；可切为仅网速 92×44 或仅硬件 204×44，跟随任务栏的显示、位置、DPI 和明暗主题，左键展开/收起主面板、右键进入显示设置，不抢焦点
+- 右键菜单：打开详情、暂停/继续刷新、在任务栏显示监控、温度监控、开机启动、关于、退出；托盘图标和任务栏监控条共用同一份菜单
+- D2 脉冲主面板：512×608 DIP，CPU / 内存卡并排、GPU 行组、网络卡、自身开销页脚；点击卡片进入 CPU 逐核网格、内存设备信息、GPU 显存/温度/驱动/CUDA、网络适配器列表与自身开销详情。网络详情页的下载和上传趋势卡并排在同一行，适配器列表紧接其下并按网卡分卡（紧凑卡片：序号、名称、描述、物理/虚拟类型、连接状态；IPv4 在左端、IPv6 在右端共用一行地址，过长时省略），滚轮、PageUp/PageDown 或方向键可滚动长列表。显示设置页可切换深色 Dracula（默认）/ 浅色蓝白、任务栏显示（全部指标 / 仅网速 / 仅硬件）、任务栏 GPU（默认第一块独显）、1 / 2 秒刷新间隔与 30 / 60 秒曲线时间范围；设计交付的调色板与 D2 图标已随源码收录
+- 任务栏监控条（D2 脉冲）：默认开启，306×44 DIP 透明组件显示 CPU / 选中 GPU 的占用率、温度和 15 点趋势，254° 内存圆弧表盘及物理网卡合计下载/上传速率；可切为仅网速 92×44 或仅硬件 204×44，跟随任务栏的显示、位置、DPI 和明暗主题，左键展开/收起主面板、右键打开与托盘相同的菜单，不抢焦点
 - 共享时间戳历史：任务栏固定近 30 秒（每 2 秒取峰值 + 最新值），面板可选 30 / 60 秒；1 秒 / 2 秒采样按真实时间计算窗口，GPU 按适配器区分历史，暂停/断流/恢复时曲线断开；温度按设备参考上限的余量分四档颜色，读不到上限时保持中性，缺读数显示 `—`
 - 内嵌字体：Inter v4.1（Regular / Bold）用于标题和数字，Noto Sans SC v2.004（Regular / Bold）用于中文和正文；子集包含界面用字、1000 个按常用频率补充的汉字及常用标点，资源约 0.99 MB，清单和 OFL 授权见 `resources/fonts/`
 - 单实例运行：第二次启动会唤起已有实例的详情弹窗
@@ -30,7 +29,7 @@
 - 锁屏、睡眠时暂停采样；恢复后重置采样基准
 - 自身资源监控：CPU、私有内存、GDI/USER 对象
 
-尚未实现：安装包/签名、24 小时 soak test、每显示器独立迷你条位置、高对比度/键盘操作完善。界面不会用 0 或假数据代替不可用指标。
+尚未实现：安装包/签名、24 小时 soak test、高对比度/键盘操作完善。界面不会用 0 或假数据代替不可用指标。
 
 ## 构建
 
@@ -69,7 +68,7 @@ ctest --preset ninja-release
 
 构建输出不再包含散放的 `WindowsMonitor.SensorHost.exe` 和依赖 DLL：辅助进程加 12 个 DLL 作为 RCDATA 资源内嵌在 `WindowsMonitor.exe`（以及 `wm_temp_probe.exe`）中；编译后的辅助进程和 DLL 中间文件在 `out\build\ninja-release\sensorhost`。构建中间文件仍在各构建树内。MSVC 多配置生成器同样把可执行文件放到 `out\build\vs2022\bin`。
 
-主程序带 Windows 版本资源和 `requireAdministrator` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.3.6.0` 和 `ProductVersion` `0.3.6`。`WindowsMonitor.exe --version` 会先请求 UAC，确认后在已连接的终端输出 `WindowsMonitor 0.3.6`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
+主程序带 Windows 版本资源和 `requireAdministrator` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.3.7.0` 和 `ProductVersion` `0.3.7`。`WindowsMonitor.exe --version` 会先请求 UAC，确认后在已连接的终端输出 `WindowsMonitor 0.3.7`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
 
 ## 发布
 
@@ -77,16 +76,16 @@ ctest --preset ninja-release
 
 ```powershell
 $env:Path = "C:\path\to\w64devkit\bin;$env:Path"
-git tag -a v0.3.6 -m "WindowsMonitor 0.3.6"
+git tag -a v0.3.7 -m "WindowsMonitor 0.3.7"
 pwsh -File .\tools\release.ps1
 ```
 
 脚本使用独立的 `out\release` 目录，强制内嵌温度载荷，构建并运行测试，检查 exe 的版本资源、`requireAdministrator` manifest 和 DLL 导入表（所有导入必须来自 `%SystemRoot%\System32`），再把单个 exe 放进空目录，以 `RunAsInvoker` 兼容层执行 `--version`、`--prepare-temperature` 冒烟测试（避开 UAC 阻断），最后写入：
 
-- `dist\WindowsMonitor-0.3.6-win-x64.exe`：唯一需要分发的可执行文件；
+- `dist\WindowsMonitor-0.3.7-win-x64.exe`：唯一需要分发的可执行文件；
 - `dist\SHA256SUMS`：该 exe 的 SHA-256；
-- `dist\WindowsMonitor-0.3.6-win-x64.release.json`：版本、commit、工具链、导入表等来源信息；
-- `dist\licenses.zip`、`dist\LICENSE`、`dist\THIRD_PARTY_NOTICES.md`：项目与第三方组件许可证附件。
+- `dist\WindowsMonitor-0.3.7-win-x64.release.json`：版本、commit、工具链、导入表等来源信息；
+- `dist\WindowsMonitor-0.3.7-win-x64-licenses.zip`、`dist\LICENSE`、`dist\THIRD_PARTY_NOTICES.md`：项目与第三方组件许可证附件。
 
 开发期间可加 `-AllowDirty` 跳过干净工作树和 tag 校验，仅作本地验证；脚本会打印警告并在元数据中标记 `dirty`。当前未配置代码签名，Windows 可能对新的未签名下载显示 SmartScreen 提示。完整流程、约束和待办见 [docs/release.md](docs/release.md)。
 
@@ -100,15 +99,13 @@ pwsh -File .\tools\release.ps1
 .\out\build\ninja-release\bin\WindowsMonitor.exe
 ```
 
-程序没有主窗口，启动时会弹出 UAC 确认，确认后才进入托盘。Windows 11 可能把新托盘图标折叠到溢出区，请在任务栏设置里固定它。右键图标可以暂停或退出，也可以开关“显示迷你条”和“在任务栏显示监控”。
+程序没有主窗口，启动时会弹出 UAC 确认，确认后才进入托盘。Windows 11 可能把新托盘图标折叠到溢出区，请在任务栏设置里固定它。右键图标打开菜单，可以暂停/继续刷新、开关“在任务栏显示监控”和“温度监控”、设置开机启动、查看关于或退出。
 
 任务栏监控默认开启，会为每个存在的 Windows 任务栏创建一个只读监控条；Windows 设置里需要开启“在所有显示器上显示我的任务栏”，没有任务栏的屏幕不会出现监控条。监控条会自动隐藏在全屏应用或被 Windows 隐藏的任务栏后面，也会随 Explorer 重启和显示器变化重建。开关状态保存在 `HKCU\Software\WindowsMonitor\TaskbarBarEnabled`。左键点击监控条打开详情，右键打开菜单。
 
-迷你条默认关闭。左键点击迷你条打开详情；右键打开菜单；按住拖动可移动位置。位置保存在 `HKCU\Software\WindowsMonitor`，不写文件。
-
 温度监控默认关闭。右键托盘菜单勾选“温度监控”后，主程序会把内嵌的辅助进程和 12 个依赖 DLL 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<载荷 SHA-256>\` 并启动独立的 `WindowsMonitor.SensorHost.exe`；已有有效载荷直接复用，损坏或缺失会被重新写入并校验。主程序已是管理员，辅助进程继承提升的令牌。**CPU 温度还需要系统安装 PawnIO 2.2.0**（官方签名驱动；只安装一次）；没有 PawnIO 时 GPU 温度仍可用，CPU 温度显示不可用。辅助进程退出或主程序退出后管道关闭，辅助进程随之退出。温度会显示在主面板卡片的温度区、任务栏监控条及对应的 CPU / GPU 详情页中。
 
-每网卡网速和 IP 地址只在详情弹窗可见或任务栏处于非“仅硬件”模式时采样；只显示迷你条时不会额外采样网速。任务栏监控条显示已连接且速率有效的**物理网卡**的合计上传/下载速率，不把断开或尚未建立基准的网卡计入。VPN 隧道、虚拟交换机等虚拟适配器看到的流量会被承载它的物理网卡重复计数，所以合计优先只统计 `HardwareInterface` 网卡；没有可用物理网卡时（例如虚拟机）才退回为所有已连接网卡求和。详情弹窗仍逐张网卡显示。新出现的网卡、重新连接的网卡或计数器归零后会先重建基准，第一帧显示“采样中…”，下一帧才显示速率，避免把累计计数或重置误算成瞬时尖峰。IP 只显示 DAD 状态为 Preferred 且仍在有效期内的地址；IPv6 链路本地地址附带 scope id（如 `%5`）。
+每网卡网速和 IP 地址只在详情弹窗可见或任务栏处于非“仅硬件”模式时采样。任务栏监控条显示已连接且速率有效的**物理网卡**的合计上传/下载速率，不把断开或尚未建立基准的网卡计入。VPN 隧道、虚拟交换机等虚拟适配器看到的流量会被承载它的物理网卡重复计数，所以合计优先只统计 `HardwareInterface` 网卡；没有可用物理网卡时（例如虚拟机）才退回为所有已连接网卡求和。详情弹窗仍逐张网卡显示。新出现的网卡、重新连接的网卡或计数器归零后会先重建基准，第一帧显示“采样中…”，下一帧才显示速率，避免把累计计数或重置误算成瞬时尖峰。IP 只显示 DAD 状态为 Preferred 且仍在有效期内的地址；IPv6 链路本地地址附带 scope id（如 `%5`）。
 
 ## 资源实测
 
@@ -117,13 +114,12 @@ pwsh -File .\tools\release.ps1
 | 模式 | 平均 CPU（单逻辑核归一化） | 工作集 | 私有字节 | 句柄 |
 |---|---:|---:|---:|---:|
 | 托盘常驻（关闭任务栏监控），20 秒 | < 0.1% | 约 11.6 MB | 约 2.0 MB | 171 |
-| 迷你条可见，10 秒 | 约 0.16% | 约 23.8 MB | 约 9.3 MB | 205 |
 | 打开详情（含 32 核 + 2 GPU），10 秒 | 约 0.5%–1.2% | 约 26.9 MB | 约 9.8 MB | 239 |
 | 关闭详情后，10 秒 | < 0.1% | 约 26.6 MB | 约 8.7 MB | 235 |
 
-按 32 逻辑核折算，迷你条约 0.005% 整机 CPU，打开详情约 0.02%–0.04% 整机 CPU。迷你条或详情可见时 GPU 和每核采样启用；都关闭后采样停止，CPU 回落，但 Windows 堆/DLL 缓存会让工作集不会立刻降回托盘初始值。数值会随 Windows 版本、显卡驱动和系统主题变化；这是趋势参考，不是跨机器保证。
+按 32 逻辑核折算，打开详情约 0.02%–0.04% 整机 CPU。详情弹窗可见或任务栏处于需要 GPU 的模式时 GPU 和每核采样启用；都关闭后采样停止，CPU 回落，但 Windows 堆/DLL 缓存会让工作集不会立刻降回托盘初始值。数值会随 Windows 版本、显卡驱动和系统主题变化；这是趋势参考，不是跨机器保证。
 
-上表是关闭任务栏监控时的托盘/迷你条测量基线；打开详情时新增的网卡枚举和速率计算开销尚未单独做 10 秒实测。任务栏监控默认开启时每秒会执行一次网卡采样并为每块显示器的任务栏绘制一次；该模式的长期资源占用尚未单独测量。
+上表是关闭任务栏监控时的托盘测量基线；打开详情时新增的网卡枚举和速率计算开销尚未单独做 10 秒实测。任务栏监控默认开启时每秒会执行一次网卡采样并为每块显示器的任务栏绘制一次；该模式的长期资源占用尚未单独测量。
 
 可选温度模块的资源开销（0.2.0 的普通权限、仅 GPU 温度基线；0.2.2 管理员权限并使用 PawnIO 后尚未重新测量）：
 
@@ -155,8 +151,8 @@ CMakeLists.txt        顶层构建入口；每个源码层在自己的 CMakeList
 CMakePresets.json     Visual Studio 2022 / Ninja 配置、构建和测试预设
 cmake/                版本解析、编译选项、资源生成、温度辅助进程嵌入模块与 .in 模板
 src/core/             采样、快照、CPU/内存/网速计算、GPU/网卡详情、温度 IPC、格式化与展示派生逻辑
-src/platform/         HKCU 设置、开机启动任务、DPI/路径/全屏等 Win32 辅助
-src/ui/               主面板、托盘、迷你条、任务栏监控条、绘制、字体与主题
+src/platform/         HKCU 设置、开机启动任务、DPI/路径等 Win32 辅助
+src/ui/               主面板、托盘、任务栏监控条、绘制、字体与主题
 src/app/              进程入口、单实例、消息循环与整体生命周期
 src/sensorhost/       C# 温度辅助进程源码
 third_party/          LibreHardwareMonitorLib 0.9.6 等依赖及许可证
@@ -175,9 +171,8 @@ docs/                 架构设计、数据校准报告、版本与发布流程
 
 - 主程序 manifest 为 `requireAdministrator`，每次启动需经 UAC 确认；不安装驱动，不使用 WMI 轮询。诊断探针、温度探针、校准和测试工具保持 `asInvoker`。
 - 托盘常驻路径只做 1 Hz 的轻量采样，不在每次采样时格式化字符串或分配大量内存。
-- GPU 和每核 PDH 查询只在详情弹窗或迷你条可见时启用；两者都关闭后关闭查询，避免为未使用的功能付出开销。
+- GPU 和每核 PDH 查询只在详情弹窗可见或任务栏处于需要 GPU 的模式（全部指标 / 仅硬件）时启用；不再需要时关闭查询，避免为未使用的功能付出开销。
 - 每网卡网速在详情弹窗可见或任务栏监控开启时通过 IP Helper 读取，使用 LUID 匹配适配器，避免把 WFP/QoS 过滤层当成多张网卡；任务栏合计优先只统计物理网卡（`HardwareInterface`），避免 VPN 隧道/虚拟交换机与物理网卡重复计数，没有物理网卡时回退到所有已连接网卡。
-- 迷你条使用 `WS_EX_NOACTIVATE`，点击/拖动不抢当前窗口焦点；检测到全屏应用或演示模式时自动隐藏。
 - 任务栏监控条为每个 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 维护一个无激活的透明子窗口，不占用任务栏按钮；主任务栏按 `TrayNotifyWnd` 定位，Windows 11 的副任务栏没有该窗口时按 88 逻辑像素的时钟区域回退定位。
 - 温度使用独立的可选 `SensorHost.exe`，由 .NET Framework C# 编译，使用 LibreHardwareMonitorLib 0.9.6；CPU 温度通过单独安装的 PawnIO 2.2.0 签名驱动读取，未安装 PawnIO 时只显示 GPU 温度。当前未使用 NativeAOT（本机没有 .NET SDK/MSVC 链接器）。主程序把辅助进程和 12 个依赖 DLL 作为 RCDATA 内嵌，按载荷哈希解包到 `%LOCALAPPDATA%`；温度辅助进程由已提升的主程序启动并继承管理员令牌；温度功能仍依赖系统 .NET Framework 4.8。
 

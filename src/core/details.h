@@ -22,8 +22,8 @@ std::wstring NvidiaShortDriverVersion(const std::wstring& windowsDriverVersion);
 std::wstring FormatCudaDriverVersion(int cudaDriverVersion);
 
 // Collects the more expensive, on-demand metrics: per-core CPU and GPU.
-// It owns a PDH query that is opened only while the details view or mini bar
-// is visible.
+// It owns a PDH query that is opened only while a surface that needs GPU
+// details (the flyout or the taskbar bar in a GPU mode) is visible.
 class DetailsCollector {
 public:
     DetailsCollector() = default;

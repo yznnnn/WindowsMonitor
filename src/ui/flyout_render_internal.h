@@ -175,8 +175,8 @@ std::wstring ThermalDetailText(const ThermalState& state);
 std::wstring PercentStat(bool valid, double value, int decimals);
 void DrawInfoRows(RenderContext& c, float y, const std::vector<InfoRow>& rows, float rowHeight);
 void DrawSection(RenderContext& c, float y, const std::wstring& title, const std::wstring& tail);
-void DrawGraphCard(RenderContext& c, float y, float height, const std::wstring& label,
-                   const std::wstring& stat, const Color& statColor,
+void DrawGraphCard(RenderContext& c, float x, float y, float width, float height,
+                   const std::wstring& label, const std::wstring& stat, const Color& statColor,
                    const std::vector<HistoryReading>& series, double maxValue,
                    const std::wstring& maxLabel);
 

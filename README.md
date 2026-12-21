@@ -2,6 +2,10 @@
 
 一个面向 Windows 10/11 的低占用托盘性能监控工具。原生 C++20 / Win32，默认 1 Hz（可设 2 Hz）采集 CPU、物理内存、GPU 和每网卡实时网速；D2 脉冲主面板、逐项详情与显示设置、Dracula / 蓝白双主题、透明任务栏监控条、D2 托盘图标、迷你条、暂停、开机启动和自身资源监控均可用，另提供可选的温度辅助进程。
 
+![WindowsMonitor 0.3.6 主面板：CPU、内存、GPU、网络与自身开销](docs/assets/windowsmonitor-main.png)
+
+> 截图来自 0.3.6 深色主题主面板；为保护隐私，图中的 IPv4/IPv6 地址已替换为文档示例地址。
+
 当前版本 `0.3.6` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.3.6-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
 
 ## 当前功能

@@ -109,7 +109,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 
 ## GPU 采集
 
-- 使用 DXGI `EnumAdapters1` 枚举非软件适配器，读取描述名、LUID 和 `DedicatedVideoMemory`。
+- 使用 DXGI `EnumAdapters1` 枚举非软件、非远程适配器，读取描述名、LUID 和 `DedicatedVideoMemory`。RDP 会话中 DXGI 还会返回一块描述成真实核显、但 LUID 与驱动版本属于 Microsoft Remote Display Adapter 的重复适配器；SetupAPI 的设备实例 ID 以 `SWD\REMOTEDISPLAYENUM\` 开头，识别后跳过，避免同一块核显出现两次。
 - 打开 GPU 采样时用 SetupAPI 枚举当前显示类设备，通过设备属性中的 LUID 与 DXGI 适配器的 LUID 一一匹配，再读取 `DEVPKEY_Device_DriverVersion`；不依赖 WMI，匹配不到或读取失败时驱动版本为空，详情弹窗显示“驱动版本不可用”，不伪造版本号。
 - NVIDIA 适配器（PCI VendorId `0x10DE`）从 System32 动态加载 `nvml.dll`，调用 `nvmlSystemGetDriverVersion` 读取短版本号（如 `560.94`）、调用 `nvmlSystemGetCudaDriverVersion_v2` 读取驱动支持的最高 CUDA 版本（如 `12.6`）。NVML 不可用时，短版本号按 NVIDIA 的 Windows 驱动编号规则从 `32.0.15.6094` 换算为 `560.94`，CUDA 版本显示“CUDA 版本不可用”。CUDA 版本表示驱动的兼容上限，不是已安装的 CUDA Toolkit 版本。
 - PDH 路径：

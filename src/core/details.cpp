@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cwchar>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -115,12 +116,17 @@ std::uint64_t GpuLuidKey(std::uint32_t high, std::uint32_t low) {
     return (static_cast<std::uint64_t>(high) << 32) | low;
 }
 
-std::unordered_map<std::uint64_t, std::wstring> ReadDriverVersionsByLuid() {
-    std::unordered_map<std::uint64_t, std::wstring> versions;
+struct DisplayDeviceInfo {
+    std::wstring driverVersion;
+    bool remoteDisplay = false;
+};
+
+std::unordered_map<std::uint64_t, DisplayDeviceInfo> ReadDisplayDevicesByLuid() {
+    std::unordered_map<std::uint64_t, DisplayDeviceInfo> devicesByLuid;
     HDEVINFO devices =
         SetupDiGetClassDevsW(&kDisplayClassGuid, nullptr, nullptr, DIGCF_PRESENT);
     if (devices == INVALID_HANDLE_VALUE) {
-        return versions;
+        return devicesByLuid;
     }
 
     for (DWORD index = 0;; ++index) {
@@ -140,23 +146,29 @@ std::unordered_map<std::uint64_t, std::wstring> ReadDriverVersionsByLuid() {
             continue;
         }
 
+        DisplayDeviceInfo info;
+        wchar_t instanceId[512]{};
+        DWORD instanceChars = 0;
+        if (SetupDiGetDeviceInstanceIdW(devices, &device, instanceId,
+                                        static_cast<DWORD>(ARRAYSIZE(instanceId)),
+                                        &instanceChars)) {
+            info.remoteDisplay = IsRemoteDisplayDeviceInstance(instanceId);
+        }
+
         wchar_t buffer[128]{};
         DEVPROPTYPE versionType = DEVPROP_TYPE_EMPTY;
         DWORD versionBytes = 0;
-        if (!SetupDiGetDevicePropertyW(devices, &device, &kDisplayDriverVersionProperty,
-                                       &versionType, reinterpret_cast<PBYTE>(buffer),
-                                       sizeof(buffer), &versionBytes, 0) ||
-            versionType != DEVPROP_TYPE_STRING || versionBytes <= sizeof(wchar_t)) {
-            continue;
+        if (SetupDiGetDevicePropertyW(devices, &device, &kDisplayDriverVersionProperty,
+                                      &versionType, reinterpret_cast<PBYTE>(buffer),
+                                      sizeof(buffer), &versionBytes, 0) &&
+            versionType == DEVPROP_TYPE_STRING && versionBytes > sizeof(wchar_t)) {
+            info.driverVersion = buffer;
         }
-        std::wstring version(buffer);
-        if (!version.empty()) {
-            versions.emplace(rawLuid, std::move(version));
-        }
+        devicesByLuid.emplace(rawLuid, std::move(info));
     }
 
     SetupDiDestroyDeviceInfoList(devices);
-    return versions;
+    return devicesByLuid;
 }
 
 bool ParseVersionPart(const std::wstring& version, std::size_t& position, std::uint32_t& value) {
@@ -393,6 +405,17 @@ struct EngineTotal {
 
 }  // namespace
 
+bool IsRemoteDisplayDeviceInstance(std::wstring_view instanceId) {
+    constexpr std::wstring_view kRemoteDisplayPrefix = L"SWD\\REMOTEDISPLAYENUM\\";
+    if (instanceId.size() < kRemoteDisplayPrefix.size()) {
+        return false;
+    }
+    return CompareStringOrdinal(
+               instanceId.data(), static_cast<int>(kRemoteDisplayPrefix.size()),
+               kRemoteDisplayPrefix.data(), static_cast<int>(kRemoteDisplayPrefix.size()),
+               TRUE) == CSTR_EQUAL;
+}
+
 bool ParseGpuLuid(const wchar_t* instanceName, std::uint32_t& high, std::uint32_t& low) {
     return ParseLuid(instanceName, high, low);
 }
@@ -513,8 +536,7 @@ void DetailsCollector::Close() {
 void DetailsCollector::EnumerateAdapters() {
     adapters_.clear();
 
-    const std::unordered_map<std::uint64_t, std::wstring> driverVersions =
-        ReadDriverVersionsByLuid();
+    const auto displayDevices = ReadDisplayDevicesByLuid();
 
     IDXGIFactory1* factory = nullptr;
     if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1),
@@ -536,18 +558,31 @@ void DetailsCollector::EnumerateAdapters() {
         }
 
         DXGI_ADAPTER_DESC1 description{};
+        constexpr UINT kIgnoredAdapterFlags =
+            static_cast<UINT>(DXGI_ADAPTER_FLAG_SOFTWARE) |
+            static_cast<UINT>(DXGI_ADAPTER_FLAG_REMOTE);
         if (SUCCEEDED(adapter->GetDesc1(&description)) &&
-            (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
+            (description.Flags & kIgnoredAdapterFlags) == 0) {
+            const std::uint32_t luidHigh =
+                static_cast<std::uint32_t>(description.AdapterLuid.HighPart);
+            const std::uint32_t luidLow = description.AdapterLuid.LowPart;
+            const auto displayDevice =
+                displayDevices.find(GpuLuidKey(luidHigh, luidLow));
+            if (displayDevice != displayDevices.end() &&
+                displayDevice->second.remoteDisplay) {
+                adapter->Release();
+                continue;
+            }
+
             GpuAdapterSample sample;
             sample.name = description.Description;
             sample.deviceId = description.DeviceId;
             sample.subsystemId = description.SubSysId;
-            sample.luidHigh = static_cast<std::uint32_t>(description.AdapterLuid.HighPart);
-            sample.luidLow = description.AdapterLuid.LowPart;
+            sample.luidHigh = luidHigh;
+            sample.luidLow = luidLow;
             sample.dedicatedVideoMemoryBytes = description.DedicatedVideoMemory;
-            const auto version = driverVersions.find(GpuLuidKey(sample.luidHigh, sample.luidLow));
-            if (version != driverVersions.end()) {
-                sample.driverVersion = version->second;
+            if (displayDevice != displayDevices.end()) {
+                sample.driverVersion = displayDevice->second.driverVersion;
             }
             sample.vendorId = description.VendorId;
             if (description.VendorId == kNvidiaVendorId) {

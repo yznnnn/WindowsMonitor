@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 修复
+
+- 修复远程桌面会话（RDP）下 GPU 列表重复显示核显的问题：通过 SetupAPI 实例 ID 识别 Microsoft Remote Display Adapter 在 DXGI 中映射出的重复适配器并跳过，不再把它误认成第二块 Intel 核显。
+
 ## [0.4.0] - 2026-12-22
 
 ### 新增

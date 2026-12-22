@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <pdh.h>
 
+#include <string_view>
 #include <vector>
 
 namespace wm {
@@ -12,6 +13,11 @@ namespace wm {
 // Exposed for unit tests and diagnostics. Parses the LUID from a PDH GPU
 // instance name such as luid_0x00000000_0x00010FDA_phys_0.
 bool ParseGpuLuid(const wchar_t* instanceName, std::uint32_t& high, std::uint32_t& low);
+
+// True for the Microsoft Remote Display Adapter device that a remote desktop
+// session also exposes through DXGI. Its adapter description mirrors the
+// underlying GPU, so it must be recognized by its PnP instance ID and skipped.
+bool IsRemoteDisplayDeviceInstance(std::wstring_view instanceId);
 
 // Converts an NVIDIA Windows display driver version such as 32.0.15.6094 to
 // NVIDIA's public version (560.94). Returns an empty string for unrecognized

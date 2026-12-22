@@ -540,6 +540,19 @@ void TestGpuLuidParsing() {
            "truncated LUID should be rejected");
 }
 
+void TestRemoteDisplayDetection() {
+    Expect(wm::IsRemoteDisplayDeviceInstance(
+               L"SWD\\REMOTEDISPLAYENUM\\RDPIDD_INDIRECTDISPLAY&SESSIONID_0001"),
+           "the Microsoft Remote Display Adapter should be recognized");
+    Expect(wm::IsRemoteDisplayDeviceInstance(L"swd\\remotedisplayenum\\session"),
+           "the remote display instance prefix should be matched case-insensitively");
+    Expect(!wm::IsRemoteDisplayDeviceInstance(
+               L"PCI\\VEN_8086&DEV_A788&SUBSYS_3B5317AA&REV_04\\3&11583659&0&10"),
+           "a physical display adapter should not be treated as a remote display");
+    Expect(!wm::IsRemoteDisplayDeviceInstance(L""),
+           "an empty instance ID should not be treated as a remote display");
+}
+
 void TestGpuVersionFormatting() {
     Expect(wm::NvidiaShortDriverVersion(L"32.0.15.6094") == L"560.94",
            "NVIDIA Windows driver version should convert to the public short version");
@@ -1002,6 +1015,7 @@ int main() {
     TestLatestValue();
 #ifndef WM_TEST_MODEL_ONLY
     TestGpuLuidParsing();
+    TestRemoteDisplayDetection();
     TestGpuVersionFormatting();
 #endif
     TestThermalClassification();

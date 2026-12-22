@@ -6,7 +6,7 @@
 
 > 截图来自 0.3.6 深色主题主面板；为保护隐私，图中的 IPv4/IPv6 地址已替换为文档示例地址。
 
-当前版本 `0.4.0` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.4.0-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
+当前版本 `0.4.1` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.4.1-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
 
 ## 当前功能
 
@@ -20,7 +20,7 @@
 - 左键托盘图标：打开详情弹窗
 - 右键菜单：打开详情、暂停/继续刷新、在任务栏显示监控、温度监控、开机启动、关于、退出；托盘图标和任务栏监控条共用同一份菜单
 - D2 脉冲主面板：512×608 DIP，CPU / 内存卡并排、GPU 行组、网络卡、自身开销页脚；点击卡片进入 CPU 逐核网格、内存设备信息、GPU 显存/温度/驱动/CUDA、网络适配器列表与自身开销详情。网络详情页的下载和上传趋势卡并排在同一行，适配器列表紧接其下并按网卡分卡（紧凑卡片：序号、名称、描述、物理/虚拟类型、连接状态、接口跃点；IPv4 在左端、IPv6 在右端共用一行地址，过长时省略）。每张网卡的“接口跃点”行显示 IPv4/IPv6 的自动或手动值，点击“编辑”可输入 1–9999 的新手动值并同时应用于可用的协议族，也可“恢复自动”；数值越小，该接口在选路时越优先。修改通过系统 IP Helper 接口立即生效，失败时会回滚并显示系统错误。滚轮、PageUp/PageDown 或方向键可滚动长列表。显示设置页可切换深色 Dracula（默认）/ 浅色蓝白、任务栏显示（全部指标 / 仅网速 / 仅硬件）、任务栏 GPU（默认第一块独显）、1 / 2 秒刷新间隔与 30 / 60 秒曲线时间范围；设计交付的调色板与 D2 图标已随源码收录
-- 任务栏监控条（D2 脉冲）：默认开启，306×44 DIP 透明组件显示 CPU / 选中 GPU 的占用率、温度和 15 点趋势，254° 内存圆弧表盘及物理网卡合计下载/上传速率；可切为仅网速 92×44 或仅硬件 204×44，跟随任务栏的显示、位置、DPI 和明暗主题，左键展开/收起主面板、右键打开与托盘相同的菜单，不抢焦点
+- 任务栏监控条（D2 脉冲）：默认开启，306×44 DIP 透明组件显示 CPU / 选中 GPU 的占用率、温度和 15 点趋势，254° 内存圆弧表盘及物理网卡合计上传/下载速率（上传在上、下载在下）；可切为仅网速 92×44 或仅硬件 204×44，跟随任务栏的显示、位置、DPI 和明暗主题，左键展开/收起主面板、右键打开与托盘相同的菜单，不抢焦点
 - 共享时间戳历史：任务栏固定近 30 秒（每 2 秒取峰值 + 最新值），面板可选 30 / 60 秒；1 秒 / 2 秒采样按真实时间计算窗口，GPU 按适配器区分历史，暂停/断流/恢复时曲线断开；温度按设备参考上限的余量分四档颜色，读不到上限时保持中性，缺读数显示 `—`
 - 内嵌字体：Inter v4.1（Regular / Bold）用于标题和数字，Noto Sans SC v2.004（Regular / Bold）用于中文和正文；子集包含界面用字、1000 个按常用频率补充的汉字及常用标点，资源约 0.99 MB，清单和 OFL 授权见 `resources/fonts/`
 - 单实例运行：第二次启动会唤起已有实例的详情弹窗
@@ -68,7 +68,7 @@ ctest --preset ninja-release
 
 构建输出不再包含散放的 `WindowsMonitor.SensorHost.exe` 和依赖 DLL：辅助进程加 12 个 DLL 作为 RCDATA 资源内嵌在 `WindowsMonitor.exe`（以及 `wm_temp_probe.exe`）中；编译后的辅助进程和 DLL 中间文件在 `out\build\ninja-release\sensorhost`。构建中间文件仍在各构建树内。MSVC 多配置生成器同样把可执行文件放到 `out\build\vs2022\bin`。
 
-主程序带 Windows 版本资源和 `requireAdministrator` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.4.0.0` 和 `ProductVersion` `0.4.0`。`WindowsMonitor.exe --version` 会先请求 UAC，确认后在已连接的终端输出 `WindowsMonitor 0.4.0`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
+主程序带 Windows 版本资源和 `requireAdministrator` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.4.1.0` 和 `ProductVersion` `0.4.1`。`WindowsMonitor.exe --version` 会先请求 UAC，确认后在已连接的终端输出 `WindowsMonitor 0.4.1`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
 
 ## 发布
 
@@ -76,16 +76,16 @@ ctest --preset ninja-release
 
 ```powershell
 $env:Path = "C:\path\to\w64devkit\bin;$env:Path"
-git tag -a v0.4.0 -m "WindowsMonitor 0.4.0"
+git tag -a v0.4.1 -m "WindowsMonitor 0.4.1"
 pwsh -File .\tools\release.ps1
 ```
 
 脚本使用独立的 `out\release` 目录，强制内嵌温度载荷，构建并运行测试，检查 exe 的版本资源、`requireAdministrator` manifest 和 DLL 导入表（所有导入必须来自 `%SystemRoot%\System32`），再把单个 exe 放进空目录，以 `RunAsInvoker` 兼容层执行 `--version`、`--prepare-temperature` 冒烟测试（避开 UAC 阻断），最后写入：
 
-- `dist\WindowsMonitor-0.4.0-win-x64.exe`：唯一需要分发的可执行文件；
+- `dist\WindowsMonitor-0.4.1-win-x64.exe`：唯一需要分发的可执行文件；
 - `dist\SHA256SUMS`：该 exe 的 SHA-256；
-- `dist\WindowsMonitor-0.4.0-win-x64.release.json`：版本、commit、工具链、导入表等来源信息；
-- `dist\WindowsMonitor-0.4.0-win-x64-licenses.zip`、`dist\LICENSE`、`dist\THIRD_PARTY_NOTICES.md`：项目与第三方组件许可证附件。
+- `dist\WindowsMonitor-0.4.1-win-x64.release.json`：版本、commit、工具链、导入表等来源信息；
+- `dist\WindowsMonitor-0.4.1-win-x64-licenses.zip`、`dist\LICENSE`、`dist\THIRD_PARTY_NOTICES.md`：项目与第三方组件许可证附件。
 
 开发期间可加 `-AllowDirty` 跳过干净工作树和 tag 校验，仅作本地验证；脚本会打印警告并在元数据中标记 `dirty`。当前未配置代码签名，Windows 可能对新的未签名下载显示 SmartScreen 提示。完整流程、约束和待办见 [docs/release.md](docs/release.md)。
 

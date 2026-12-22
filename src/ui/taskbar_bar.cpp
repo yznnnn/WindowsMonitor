@@ -189,8 +189,8 @@ void DrawNetworkPair(Graphics& graphics, Font& valueFont, Font& unitFont, bool n
     const float unitLeft = groupX + 56.0f;
     const float arrowX = groupX + 6.0f;
     for (int row = 0; row < 2; ++row) {
-        const bool download = row == 0;
-        const float baseline = download ? 17.0f : 36.0f;
+        const bool download = row == 1;
+        const float baseline = download ? 36.0f : 17.0f;
         const Color ink = download ? palette.down : palette.up;
         paint::DrawIcon(graphics, download ? paint::Icon::Down : paint::Icon::Up, arrowX,
                         baseline - 4.5f, 15.0f, ink, 2.1f);

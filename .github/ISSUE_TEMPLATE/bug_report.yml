@@ -13,7 +13,7 @@ body:
     attributes:
       label: WindowsMonitor 版本
       description: 可在详情弹窗标题、托盘“关于”或发布文件名中看到。
-      placeholder: "例如 0.4.0"
+      placeholder: "例如 0.4.1"
     validations:
       required: true
 

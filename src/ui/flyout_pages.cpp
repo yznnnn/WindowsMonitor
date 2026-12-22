@@ -194,6 +194,10 @@ struct NetworkAdapterCard {
     std::wstring ipv4;
     std::wstring ipv6;
     std::wstring placeholder;
+    InterfaceMetric ipv4Metric;
+    InterfaceMetric ipv6Metric;
+    std::wstring metricSummary;
+    bool hasMetric = false;
     float height = 0.0f;
 };
 
@@ -221,8 +225,19 @@ std::vector<NetworkAdapterCard> BuildNetworkAdapterCards(const Snapshot& snapsho
         } else {
             card.placeholder = L"未连接";
         }
-        card.height = kNetworkCardHeaderHeight +
-                      kNetworkAddressRowHeight + kNetworkCardBottomPadding;
+        card.ipv4Metric = network.ipv4Metric;
+        card.ipv6Metric = network.ipv6Metric;
+        std::vector<std::wstring> metricParts;
+        if (card.ipv4Metric.valid) {
+            metricParts.push_back(L"IPv4 " + FormatInterfaceMetric(card.ipv4Metric));
+        }
+        if (card.ipv6Metric.valid) {
+            metricParts.push_back(L"IPv6 " + FormatInterfaceMetric(card.ipv6Metric));
+        }
+        card.hasMetric = !metricParts.empty();
+        card.metricSummary = card.hasMetric ? JoinStrings(metricParts, L" · ") : L"不可用";
+        card.height = kNetworkCardHeaderHeight + kNetworkAddressRowHeight +
+                      kNetworkMetricRowHeight + kNetworkCardBottomPadding;
         cards.push_back(std::move(card));
     }
     return cards;
@@ -291,6 +306,48 @@ void DrawNetworkAddressRow(RenderContext& c, const NetworkAdapterCard& card, flo
                           paint::HAlign::Right);
         paint::DrawTextAt(g, shown, f.info, p.white, kRight, baseline, paint::HAlign::Right);
     }
+}
+
+void DrawNetworkMetricRow(RenderContext& c, const NetworkAdapterCard& card, std::size_t index,
+                          float rowTop) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    constexpr float kLeft = 30.0f;
+    constexpr float kRight = 482.0f;
+    constexpr float kButtonWidth = 44.0f;
+    constexpr float kButtonHeight = 24.0f;
+    constexpr float kButtonGap = 10.0f;
+    constexpr float kLabelGap = 12.0f;
+    DrawSeparator(g, kLeft, rowTop, kRight, rowTop, p.rule);
+    const float baseline = rowTop + kNetworkMetricRowHeight / 2.0f + 4.2f;
+    paint::DrawTextAt(g, L"接口跃点", f.small, p.muted, kLeft, baseline);
+
+    const float valueLeft =
+        kLeft + paint::MeasureText(g, L"接口跃点", f.small) + kLabelGap;
+    const float valueRight = kRight - (card.hasMetric ? kButtonWidth + kButtonGap : 0.0f);
+    const bool hasManual = (card.ipv4Metric.valid && !card.ipv4Metric.automatic) ||
+                           (card.ipv6Metric.valid && !card.ipv6Metric.automatic);
+    const Color valueColor = !card.hasMetric ? p.muted : (hasManual ? p.white : p.mid);
+    paint::DrawTextAt(g,
+                      paint::Ellipsize(g, card.metricSummary, f.small,
+                                       std::max(0.0f, valueRight - valueLeft)),
+                      f.small, valueColor, valueLeft, baseline);
+
+    if (!card.hasMetric) {
+        return;
+    }
+    const float buttonLeft = kRight - kButtonWidth;
+    const float buttonTop =
+        rowTop + (kNetworkMetricRowHeight - kButtonHeight) / 2.0f;
+    paint::FillRoundedRect(g, buttonLeft, buttonTop, kButtonWidth, kButtonHeight, 12.0f,
+                           WithAlpha(p.accent, 22));
+    paint::DrawRoundedOutline(g, buttonLeft, buttonTop, kButtonWidth, kButtonHeight, 12.0f,
+                              WithAlpha(p.accent, 90), 1.0f);
+    paint::DrawTextAt(g, L"编辑", f.small, p.accent, buttonLeft + kButtonWidth / 2.0f,
+                      buttonTop + 16.2f, paint::HAlign::Center);
+    AddHit(c, buttonLeft, buttonTop, buttonLeft + kButtonWidth, buttonTop + kButtonHeight,
+           kHitNetworkMetricEdit, static_cast<int>(index));
 }
 
 void DrawNetworkDetail(RenderContext& c) {
@@ -370,6 +427,8 @@ void DrawNetworkDetail(RenderContext& c) {
                               paint::HAlign::Right);
 
             DrawNetworkAddressRow(c, card, y + kNetworkCardHeaderHeight);
+            DrawNetworkMetricRow(c, card, i,
+                                 y + kNetworkCardHeaderHeight + kNetworkAddressRowHeight);
             y += card.height + kNetworkCardGap;
         }
         y -= kNetworkCardGap;

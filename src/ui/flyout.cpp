@@ -16,6 +16,42 @@
 #include <vector>
 
 namespace wm {
+namespace {
+
+std::wstring FormatSystemError(DWORD code) {
+    LPWSTR buffer = nullptr;
+    const DWORD length = FormatMessageW(
+        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+            FORMAT_MESSAGE_IGNORE_INSERTS,
+        nullptr, code, 0, reinterpret_cast<LPWSTR>(&buffer), 0, nullptr);
+    if (length == 0 || buffer == nullptr) {
+        return L"错误 " + std::to_wstring(code);
+    }
+    std::wstring message(buffer, length);
+    LocalFree(buffer);
+    while (!message.empty() &&
+           (message.back() == L'\r' || message.back() == L'\n' || message.back() == L' ')) {
+        message.pop_back();
+    }
+    return message + L"（错误 " + std::to_wstring(code) + L"）";
+}
+
+std::wstring MetricInputErrorText(InterfaceMetricInputError error) {
+    switch (error) {
+        case InterfaceMetricInputError::Empty:
+            return L"请输入跃点数。";
+        case InterfaceMetricInputError::NotDigits:
+            return L"只能输入数字（1–9999）。";
+        case InterfaceMetricInputError::OutOfRange:
+            return L"请输入 1–9999 之间的整数。";
+        case InterfaceMetricInputError::None:
+        default:
+            return {};
+    }
+}
+
+}  // namespace
+
 Flyout::Flyout(HINSTANCE instance, HWND owner) : instance_(instance), owner_(owner) {}
 
 Flyout::~Flyout() {
@@ -106,6 +142,7 @@ void Flyout::Show(const Snapshot& snapshot, bool paused, const SampleHistory& hi
     backStack_.clear();
     detailGpu_ = 0;
     networkScroll_ = 0.0f;
+    metricEditor_ = {};
     gpuRowSlots_ = std::max<std::size_t>(1, snapshot.gpus.size());
     ResetHover();
 
@@ -127,6 +164,7 @@ void Flyout::Show(const Snapshot& snapshot, bool paused, const SampleHistory& hi
 void Flyout::Hide() {
     ResetHover();
     trackingMouse_ = false;
+    metricEditor_ = {};
     if (window_ != nullptr && IsWindowVisible(window_) != FALSE) {
         ShowWindow(window_, SW_HIDE);
         PostAction(static_cast<int>(ui::Action::FlyoutHidden), 0);
@@ -223,6 +261,7 @@ void Flyout::Navigate(FlyoutPage page, int gpuIndex) {
     if (page == FlyoutPage::Gpu && gpuIndex >= 0) {
         detailGpu_ = gpuIndex;
     }
+    metricEditor_ = {};
     if (page != page_) {
         backStack_.push_back(page_);
         page_ = page;
@@ -238,6 +277,7 @@ void Flyout::Navigate(FlyoutPage page, int gpuIndex) {
 }
 
 void Flyout::GoBack() {
+    metricEditor_ = {};
     if (page_ == FlyoutPage::Main) {
         Hide();
         return;
@@ -294,7 +334,26 @@ void Flyout::HandleClick(int x, int y) {
         return;
     }
     const FlyoutHitTarget hit = hitTargets_[static_cast<std::size_t>(index)];
+    if (metricEditor_.active &&
+        (hit.command != kHitMetricSave && hit.command != kHitMetricAuto &&
+         hit.command != kHitMetricCancel)) {
+        return;
+    }
     switch (hit.command) {
+        case kHitNetworkMetricEdit:
+            if (hit.value >= 0) {
+                OpenInterfaceMetricEditor(static_cast<std::size_t>(hit.value));
+            }
+            break;
+        case kHitMetricSave:
+            SubmitInterfaceMetricEditor();
+            break;
+        case kHitMetricAuto:
+            RestoreAutomaticInterfaceMetric();
+            break;
+        case kHitMetricCancel:
+            CancelInterfaceMetricEditor();
+            break;
         case kHitCpu:
             Navigate(FlyoutPage::Cpu);
             break;
@@ -346,6 +405,93 @@ void Flyout::HandleClick(int x, int y) {
             break;
         default:
             break;
+    }
+}
+
+void Flyout::OpenInterfaceMetricEditor(std::size_t networkIndex) {
+    if (networkIndex >= snapshot_.networks.size()) {
+        return;
+    }
+    const NetworkInterfaceSample& network = snapshot_.networks[networkIndex];
+    if (!network.ipv4Metric.valid && !network.ipv6Metric.valid) {
+        return;
+    }
+    metricEditor_ = {};
+    metricEditor_.active = true;
+    metricEditor_.luid = network.luid;
+    metricEditor_.adapterName =
+        !network.name.empty() ? network.name : network.description;
+    metricEditor_.ipv4 = network.ipv4Metric;
+    metricEditor_.ipv6 = network.ipv6Metric;
+    ResetHover();
+    if (window_ != nullptr) {
+        InvalidateRect(window_, nullptr, FALSE);
+        if (IsWindowVisible(window_) != FALSE) {
+            // Refresh hit targets immediately. Until the overlay gets its first
+            // paint, the old page's buttons must not receive a following click.
+            UpdateWindow(window_);
+        }
+    }
+}
+
+void Flyout::CancelInterfaceMetricEditor() {
+    if (!metricEditor_.active) {
+        return;
+    }
+    metricEditor_ = {};
+    ResetHover();
+    if (window_ != nullptr) {
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+}
+
+void Flyout::SubmitInterfaceMetricEditor() {
+    if (!metricEditor_.active) {
+        return;
+    }
+    const InterfaceMetricInput parsed = ParseInterfaceMetricInput(metricEditor_.input);
+    if (!parsed.valid) {
+        metricEditor_.error = MetricInputErrorText(parsed.error);
+        if (window_ != nullptr) {
+            InvalidateRect(window_, nullptr, FALSE);
+        }
+        return;
+    }
+    SendInterfaceMetricRequest(parsed.value);
+}
+
+void Flyout::RestoreAutomaticInterfaceMetric() {
+    if (!metricEditor_.active) {
+        return;
+    }
+    SendInterfaceMetricRequest(std::nullopt);
+}
+
+void Flyout::SendInterfaceMetricRequest(std::optional<std::uint32_t> metric) {
+    if (!metricEditor_.active) {
+        return;
+    }
+    if (owner_ == nullptr) {
+        metricEditor_.error = L"无法应用：主窗口不可用。";
+        if (window_ != nullptr) {
+            InvalidateRect(window_, nullptr, FALSE);
+        }
+        return;
+    }
+    ui::NetworkMetricRequest request;
+    request.luid = metricEditor_.luid;
+    request.metric = metric;
+    const LRESULT result =
+        SendMessageW(owner_, ui::kNetworkMetricMessage, 0, reinterpret_cast<LPARAM>(&request));
+    if (result == 0) {
+        CancelInterfaceMetricEditor();
+        return;
+    }
+    metricEditor_.error =
+        (metric.has_value() ? L"修改失败：" : L"恢复自动失败：") +
+        FormatSystemError(static_cast<DWORD>(result));
+    if (window_ != nullptr) {
+        InvalidateRect(window_, nullptr, FALSE);
     }
 }
 
@@ -484,6 +630,9 @@ LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_MOUSEWHEEL: {
+            if (metricEditor_.active) {
+                return 0;
+            }
             if (page_ == FlyoutPage::Network) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
                 if (delta != 0) {
@@ -507,6 +656,25 @@ LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             break;
 
         case WM_KEYDOWN:
+            if (metricEditor_.active) {
+                if (wParam == VK_ESCAPE) {
+                    CancelInterfaceMetricEditor();
+                } else if (wParam == VK_RETURN) {
+                    SubmitInterfaceMetricEditor();
+                } else if (wParam == VK_BACK) {
+                    if (!metricEditor_.input.empty()) {
+                        metricEditor_.input.pop_back();
+                        metricEditor_.error.clear();
+                        if (window_ != nullptr) {
+                            InvalidateRect(window_, nullptr, FALSE);
+                        }
+                    }
+                }
+                // TranslateMessage has already queued WM_CHAR for printable
+                // keys; suppressing further default handling prevents the
+                // page shortcuts and space-to-pause from firing.
+                return 0;
+            }
             if (page_ == FlyoutPage::Network) {
                 if (wParam == VK_NEXT) {
                     ScrollNetwork(440.0f);
@@ -543,6 +711,25 @@ LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             if (wParam == VK_SPACE) {
                 PostAction(static_cast<int>(ui::Action::TogglePause));
+                return 0;
+            }
+            break;
+
+        case WM_CHAR:
+            if (metricEditor_.active) {
+                const wchar_t ch = static_cast<wchar_t>(wParam);
+                if (ch >= L'0' && ch <= L'9') {
+                    // Allow more than four digits so an accidental "10000"
+                    // is rejected by validation instead of silently becoming
+                    // another valid metric halfway through typing.
+                    if (metricEditor_.input.size() < 9) {
+                        metricEditor_.input.push_back(ch);
+                    }
+                    metricEditor_.error.clear();
+                    if (window_ != nullptr) {
+                        InvalidateRect(window_, nullptr, FALSE);
+                    }
+                }
                 return 0;
             }
             break;
@@ -626,7 +813,8 @@ void Flyout::Paint(HDC dc) {
                                   GapThresholdSeconds(),
                                   networkScroll_,
                                   hoverCommand_,
-                                  hoverValue_};
+                                  hoverValue_,
+                                  &metricEditor_};
     RenderFlyout(input, hitTargets_);
 
 

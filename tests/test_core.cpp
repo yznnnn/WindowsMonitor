@@ -16,6 +16,7 @@
 #include "core/view_model.h"
 #include "core/format.h"
 #ifndef WM_TEST_MODEL_ONLY
+#include "core/network_control.h"
 #include "ui/ui_actions.h"
 #endif
 
@@ -142,6 +143,55 @@ void TestValueFormatting() {
     wm::SplitValueUnit(L"—", number, unit);
     Expect(number == L"—" && unit.empty(),
            "a value without a unit should be returned unchanged by the splitter");
+}
+
+void TestInterfaceMetricInput() {
+    const wm::InterfaceMetricInput automatic = wm::ParseInterfaceMetricInput(L"35");
+    Expect(automatic.valid && automatic.value == 35 &&
+               automatic.error == wm::InterfaceMetricInputError::None,
+           "a decimal interface metric should parse");
+    const wm::InterfaceMetricInput spaced = wm::ParseInterfaceMetricInput(L" 120 ");
+    Expect(spaced.valid && spaced.value == 120,
+           "surrounding whitespace around an interface metric should be ignored");
+    const wm::InterfaceMetricInput leadingZeros = wm::ParseInterfaceMetricInput(L"0007");
+    Expect(leadingZeros.valid && leadingZeros.value == 7,
+           "leading zeros in an interface metric should not change its value");
+    Expect(wm::ParseInterfaceMetricInput(L"1").valid &&
+               wm::ParseInterfaceMetricInput(L"9999").value == 9999,
+           "the inclusive interface metric bounds should be accepted");
+
+    Expect(wm::ParseInterfaceMetricInput(L"").error ==
+               wm::InterfaceMetricInputError::Empty &&
+               wm::ParseInterfaceMetricInput(L"   ").error ==
+                   wm::InterfaceMetricInputError::Empty,
+           "an empty interface metric should be rejected as empty");
+    Expect(wm::ParseInterfaceMetricInput(L"12a").error ==
+               wm::InterfaceMetricInputError::NotDigits &&
+               wm::ParseInterfaceMetricInput(L"-1").error ==
+                   wm::InterfaceMetricInputError::NotDigits &&
+               wm::ParseInterfaceMetricInput(L"1.5").error ==
+                   wm::InterfaceMetricInputError::NotDigits,
+           "signs, decimals and non-digits should be rejected");
+    Expect(wm::ParseInterfaceMetricInput(L"0").error ==
+               wm::InterfaceMetricInputError::OutOfRange &&
+               wm::ParseInterfaceMetricInput(L"10000").error ==
+                   wm::InterfaceMetricInputError::OutOfRange &&
+               wm::ParseInterfaceMetricInput(L"999999999999999999999999").error ==
+                   wm::InterfaceMetricInputError::OutOfRange,
+           "interface metrics outside 1..9999 or overflowing should be rejected");
+
+    wm::InterfaceMetric metric;
+    Expect(wm::FormatInterfaceMetric(metric) == L"不可用",
+           "an unavailable interface metric should not be shown as a number");
+    metric.valid = true;
+    metric.automatic = true;
+    metric.value = 35;
+    Expect(wm::FormatInterfaceMetric(metric) == L"自动 35",
+           "an automatic interface metric should show its effective value");
+    metric.automatic = false;
+    metric.value = 10;
+    Expect(wm::FormatInterfaceMetric(metric) == L"手动 10",
+           "a manual interface metric should show as manual");
 }
 
 void TestNetworkRate() {
@@ -924,6 +974,20 @@ int main() {
     TestMemoryUsage();
     TestSnapshotMemoryPercent();
     TestValueFormatting();
+    TestInterfaceMetricInput();
+#ifndef WM_TEST_MODEL_ONLY
+    {
+        const wm::InterfaceMetricSet none = wm::ReadInterfaceMetrics(0);
+        Expect(!none.ipv4.valid && !none.ipv6.valid,
+               "an invalid adapter LUID should not fabricate interface metrics");
+        const wm::InterfaceMetricChange invalidLuid = wm::ChangeInterfaceMetric(0, 10);
+        Expect(!invalidLuid.ok && invalidLuid.error == ERROR_INVALID_PARAMETER,
+               "changing the metric of an invalid adapter LUID should fail");
+        const wm::InterfaceMetricChange invalidValue = wm::ChangeInterfaceMetric(1, 0);
+        Expect(!invalidValue.ok && invalidValue.error == ERROR_INVALID_PARAMETER,
+               "an out-of-range manual interface metric should fail validation");
+    }
+#endif
     TestNetworkRate();
     TestAggregateNetworkRates();
     TestAggregateNetworkRatesPrefersHardware();

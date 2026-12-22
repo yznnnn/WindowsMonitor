@@ -10,16 +10,17 @@ them. If the resources are unavailable, the UI falls back to `Segoe UI` and
 |---|---|---:|---:|
 | `Inter-Regular.ttf` | Inter v4.1, `InterVariable.ttf` (opsz 14, wght 400) | 400 | 96,632 B |
 | `Inter-Bold.ttf` | Inter v4.1, `InterVariable.ttf` (opsz 14, wght 700) | 700 | 97,000 B |
-| `NotoSansSC-Regular.ttf` | Noto Sans SC v2.004 (`NotoSansSC[wght].ttf`, wght 400) | 400 | 397,264 B |
-| `NotoSansSC-Bold.ttf` | Noto Sans SC v2.004 (`NotoSansSC[wght].ttf`, wght 700) | 700 | 398,040 B |
+| `NotoSansSC-Regular.ttf` | Noto Sans SC v2.004 (`NotoSansSC[wght].ttf`, wght 400) | 400 | 398,256 B |
+| `NotoSansSC-Bold.ttf` | Noto Sans SC v2.004 (`NotoSansSC[wght].ttf`, wght 700) | 700 | 399,016 B |
 
-Total embedded font data: **988,936 bytes (about 0.94 MiB)**.
+Total embedded font data: **990,904 bytes (about 0.94 MiB)**.
 
 ## Glyph coverage
 
-- `glyphs.txt`: the Noto subset input — 1,162 CJK characters plus ASCII. The
-  1,162 characters are all 162 distinct CJK characters found in `src/app` plus
-  1,000 additional characters.
+- `glyphs.txt`: the Noto subset input — 1,166 CJK characters plus ASCII. The
+  1,166 characters are the previous 1,162-character list plus four characters
+  missing from the original UI subset: 拟、跃、删、距 (including 跃 and 拟 for
+  the interface metric row and 虚拟网卡).
 - `extra-frequency-1000.txt`: the 1,000 additional characters in frequency
   order. They come from Jun Da's *Modern Chinese Character Frequency List*
   (2004, via <https://github.com/thyrlian/namedict>), taking the highest-ranked
@@ -28,9 +29,9 @@ Total embedded font data: **988,936 bytes (about 0.94 MiB)**.
   The list is used only to choose characters; the font file itself is Noto
   Sans SC.
 - The font subsets also retain ASCII (U+0020–007E), Latin-1/Extended-A,
-  general/CJK punctuation and common symbol blocks. `src/app` currently has
-  262 distinct non-control characters and every one is covered by the two
-  bundled families.
+  general/CJK punctuation and common symbol blocks. Every CJK character
+  currently used in `src/ui`, `src/app` and `src/core` is covered by the
+  bundled Noto family.
 
 Inter is used for the brand title, large percentages, temperature, network
 rates and other numeric fields; Noto Sans SC is used for Chinese and ordinary

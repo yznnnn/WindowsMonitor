@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <optional>
 
 namespace wm::ui {
@@ -12,6 +13,15 @@ namespace wm::ui {
 inline constexpr UINT kFlyoutActionMessage = WM_APP + 8;
 // Taskbar bar -> hidden owner window (right click opens the shared context menu).
 inline constexpr UINT kTaskbarMenuMessage = WM_APP + 9;
+// Flyout -> hidden owner window. The request is a synchronous, stack-owned
+// NetworkMetricRequest; the result is zero on success or a Win32 error code.
+inline constexpr UINT kNetworkMetricMessage = WM_APP + 10;
+
+struct NetworkMetricRequest {
+    std::uint64_t luid = 0;
+    // nullopt restores automatic metrics for the adapter.
+    std::optional<std::uint32_t> metric;
+};
 
 enum class Action : int {
     TogglePause = 1,

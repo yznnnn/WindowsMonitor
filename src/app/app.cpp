@@ -9,6 +9,7 @@
 #include "ui/ui_fonts.h"
 #include "platform/win32_utils.h"
 #include "core/hardware_info.h"
+#include "core/network_control.h"
 #include "core/sampling_policy.h"
 #include "core/sampler.h"
 #include "core/settings_update.h"
@@ -254,6 +255,15 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         case ui::kFlyoutActionMessage:
             HandleUiAction(static_cast<int>(wParam), static_cast<int>(lParam));
             return 0;
+
+        case ui::kNetworkMetricMessage: {
+            const auto* request =
+                reinterpret_cast<const ui::NetworkMetricRequest*>(lParam);
+            if (request != nullptr) {
+                return HandleNetworkMetricRequest(*request);
+            }
+            return ERROR_INVALID_PARAMETER;
+        }
 
         case WM_TIMER:
             if (wParam == kHardwareReadyTimerId) {
@@ -677,6 +687,23 @@ void App::HandleUiAction(int action, int value) {
             RefreshFlyout();
             break;
     }
+}
+
+LRESULT App::HandleNetworkMetricRequest(const ui::NetworkMetricRequest& request) {
+    const InterfaceMetricChange result =
+        ChangeInterfaceMetric(request.luid, request.metric);
+    if (!result.ok) {
+        return static_cast<LRESULT>(result.error);
+    }
+    for (NetworkInterfaceSample& network : latest_.networks) {
+        if (network.luid == request.luid) {
+            network.ipv4Metric = result.metrics.ipv4;
+            network.ipv6Metric = result.metrics.ipv6;
+            break;
+        }
+    }
+    RefreshFlyout();
+    return 0;
 }
 
 }  // namespace wm

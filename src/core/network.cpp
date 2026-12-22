@@ -1,4 +1,5 @@
 #include "core/network.h"
+#include "core/network_control.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -167,6 +168,9 @@ NetworkSample NetworkCollector::Sample(bool active) {
         nic.connected = row.OperStatus == IfOperStatusUp &&
                         row.MediaConnectState == MediaConnectStateConnected;
         nic.hardware = row.InterfaceAndOperStatusFlags.HardwareInterface != 0;
+        const InterfaceMetricSet metrics = ReadInterfaceMetrics(nic.luid);
+        nic.ipv4Metric = metrics.ipv4;
+        nic.ipv6Metric = metrics.ipv6;
         if (nic.connected && qpcOk) {
             const auto previous = baselines_.find(nic.luid);
             if (previous != baselines_.end() && qpc > previous->second.qpc) {

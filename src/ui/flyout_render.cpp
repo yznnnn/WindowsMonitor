@@ -504,6 +504,96 @@ std::wstring PercentStat(bool valid, double value, int decimals) {
     return FormatFixed(value, decimals) + L"%";
 }
 
+void DrawInterfaceMetricEditor(Graphics& graphics, UiFonts& fonts, const Palette& p,
+                               const InterfaceMetricEditorState& editor,
+                               std::vector<FlyoutHitTarget>& hits) {
+    constexpr float kLeft = 40.0f;
+    constexpr float kTop = 154.0f;
+    constexpr float kWidth = 432.0f;
+    constexpr float kHeight = 224.0f;
+    constexpr float kInnerLeft = kLeft + 24.0f;
+    constexpr float kInnerWidth = kWidth - 48.0f;
+    constexpr float kButtonTop = kTop + 166.0f;
+    constexpr float kButtonHeight = 36.0f;
+
+    // The scrim makes it clear that the underlying network page is inactive
+    // while the in-flyout editor owns the keyboard.
+    SolidBrush scrim(Color(132, 0, 0, 0));
+    graphics.FillRectangle(&scrim, -2.0f, -2.0f, kLogicalWidth + 4.0f, kDetailHeight + 4.0f);
+    paint::FillRoundedRect(graphics, kLeft, kTop, kWidth, kHeight, 14.0f, p.card);
+    paint::DrawRoundedOutline(graphics, kLeft + 0.5f, kTop + 0.5f, kWidth - 1.0f,
+                              kHeight - 1.0f, 14.0f, p.outline, 1.0f);
+
+    paint::DrawTextAt(graphics, L"设置接口跃点", fonts.graphTitle, p.white, kInnerLeft,
+                      kTop + 34.0f);
+    std::wstring current = editor.adapterName.empty() ? L"网络适配器" : editor.adapterName;
+    current += L"  ·  当前 IPv4 " + FormatInterfaceMetric(editor.ipv4) + L" / IPv6 " +
+               FormatInterfaceMetric(editor.ipv6);
+    paint::DrawTextAt(graphics,
+                      paint::Ellipsize(graphics, current, fonts.model, kInnerWidth), fonts.model,
+                      p.mid, kInnerLeft, kTop + 56.0f);
+    paint::DrawTextAt(graphics, L"1–9999，越小越优先 · 同时更新可用的 IPv4 / IPv6",
+                      fonts.small, p.muted, kInnerLeft, kTop + 79.0f);
+
+    constexpr float kInputTop = kTop + 90.0f;
+    constexpr float kInputHeight = 42.0f;
+    paint::FillRoundedRect(graphics, kInnerLeft, kInputTop, kInnerWidth, kInputHeight, 8.0f,
+                           p.bg);
+    paint::DrawRoundedOutline(graphics, kInnerLeft + 0.5f, kInputTop + 0.5f, kInnerWidth - 1.0f,
+                              kInputHeight - 1.0f, 8.0f, WithAlpha(p.accent, 170), 1.2f);
+    constexpr float kInputTextLeft = kInnerLeft + 14.0f;
+    const float inputBaseline = kInputTop + 28.0f;
+    if (editor.input.empty()) {
+        paint::DrawTextAt(graphics, L"输入跃点数", fonts.info, p.muted, kInputTextLeft,
+                          inputBaseline);
+    } else {
+        paint::DrawTextAt(graphics, editor.input, fonts.fieldValue, p.white, kInputTextLeft,
+                          inputBaseline);
+        const float cursorX =
+            kInputTextLeft + paint::MeasureText(graphics, editor.input, fonts.fieldValue) + 2.0f;
+        paint::FillRoundedRect(graphics, cursorX, kInputTop + 11.0f, 1.6f, 20.0f, 0.8f, p.accent);
+    }
+
+    if (!editor.error.empty()) {
+        paint::DrawTextAt(graphics,
+                          paint::Ellipsize(graphics, editor.error, fonts.small, kInnerWidth),
+                          fonts.small, p.hot, kInnerLeft, kTop + 151.0f);
+    }
+
+    auto addButton = [&hits](float left, float width, int command) {
+        FlyoutHitTarget hit;
+        hit.left = left;
+        hit.top = kButtonTop;
+        hit.right = left + width;
+        hit.bottom = kButtonTop + kButtonHeight;
+        hit.command = command;
+        hits.push_back(hit);
+    };
+
+    paint::FillRoundedRect(graphics, kInnerLeft, kButtonTop, 126.0f, kButtonHeight, 9.0f,
+                           p.soft);
+    paint::DrawRoundedOutline(graphics, kInnerLeft + 0.5f, kButtonTop + 0.5f, 125.0f,
+                              kButtonHeight - 1.0f, 9.0f, p.rule, 1.0f);
+    paint::DrawTextAt(graphics, L"恢复自动", fonts.option, p.mid, kInnerLeft + 63.0f,
+                      kButtonTop + 23.0f, paint::HAlign::Center);
+    addButton(kInnerLeft, 126.0f, kHitMetricAuto);
+
+    paint::FillRoundedRect(graphics, 266.0f, kButtonTop, 78.0f, kButtonHeight, 9.0f, p.soft);
+    paint::DrawRoundedOutline(graphics, 266.5f, kButtonTop + 0.5f, 77.0f, kButtonHeight - 1.0f,
+                              9.0f, p.rule, 1.0f);
+    paint::DrawTextAt(graphics, L"取消", fonts.option, p.mid, 305.0f, kButtonTop + 23.0f,
+                      paint::HAlign::Center);
+    addButton(266.0f, 78.0f, kHitMetricCancel);
+
+    paint::FillRoundedRect(graphics, 354.0f, kButtonTop, 94.0f, kButtonHeight, 9.0f,
+                           WithAlpha(p.accent, 42));
+    paint::DrawRoundedOutline(graphics, 354.5f, kButtonTop + 0.5f, 93.0f, kButtonHeight - 1.0f,
+                              9.0f, p.accent, 1.0f);
+    paint::DrawTextAt(graphics, L"保存", fonts.optionBold, p.accent, 401.0f,
+                      kButtonTop + 23.0f, paint::HAlign::Center);
+    addButton(354.0f, 94.0f, kHitMetricSave);
+}
+
 void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& hits) {
     Graphics& graphics = input.graphics;
     const Palette palette = MakePalette(input.lightTheme);
@@ -577,6 +667,17 @@ void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& 
     }
     if (clippedScrollView) {
         paint::SetGdiTextClip(nullptr);
+    }
+
+    if (input.page == FlyoutPage::Network && input.metricEditor != nullptr &&
+        input.metricEditor->active) {
+        // Only the editor buttons remain interactive while the editor is open.
+        // The underlying page's ClearType text is still queued in the native
+        // GDI pass, which flushes after the GDI+ bitmap; drop it before painting
+        // the opaque overlay or it would show through the editor.
+        paint::ClearGdiTextPass();
+        hits.clear();
+        DrawInterfaceMetricEditor(graphics, fonts, palette, *input.metricEditor, hits);
     }
 
     if (input.hoverCommand != 0) {

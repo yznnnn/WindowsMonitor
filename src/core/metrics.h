@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/interface_metric.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -82,6 +84,10 @@ struct NetworkInterfaceSample {
     // True for a physical NIC. Tunnel and virtual-switch adapters carry
     // traffic that is also seen by the physical adapter underneath them.
     bool hardware = false;
+    // Interface metrics are independent for IPv4 and IPv6. Invalid means the
+    // address family is not available on this adapter.
+    InterfaceMetric ipv4Metric;
+    InterfaceMetric ipv6Metric;
     bool ratesValid = false;
     double receiveBytesPerSecond = 0.0;
     double transmitBytesPerSecond = 0.0;

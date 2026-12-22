@@ -583,6 +583,12 @@ void SetGdiTextClip(const RECT* deviceClip) {
     g_gdiTextClipSet = true;
 }
 
+void ClearGdiTextPass() {
+    if (g_gdiText != nullptr) {
+        g_gdiText->ops.clear();
+    }
+}
+
 void FlushGdiTextPass() {
     GdiTextPass* pass = g_gdiText;
     if (pass == nullptr) {

@@ -35,11 +35,12 @@ constexpr float kNetworkGraphHeight = 138.0f;
 constexpr float kNetworkGraphGap = 10.0f;
 constexpr float kNetworkGraphWidth = (kCardWidth - kNetworkGraphGap) / 2.0f;
 constexpr float kNetworkListTop = 243.0f;
-// Compact adapter cards: a shorter header plus one address row shared by
-// IPv4 (anchored left) and IPv6 (anchored right).
+// Adapter cards: header, a shared IPv4/IPv6 address row, and an interface
+// metric row with an inline edit action.
 constexpr float kNetworkCardGap = 6.0f;
 constexpr float kNetworkCardHeaderHeight = 52.0f;
 constexpr float kNetworkAddressRowHeight = 28.0f;
+constexpr float kNetworkMetricRowHeight = 30.0f;
 constexpr float kNetworkCardBottomPadding = 6.0f;
 constexpr float kNetworkListBottomPadding = 20.0f;
 constexpr int kMaxVisibleCores = 64;
@@ -62,6 +63,10 @@ enum HitCommand : int {
     kHitOptionTaskbarGpu = 22,
     kHitOptionInterval = 23,
     kHitOptionHistory = 24,
+    kHitNetworkMetricEdit = 25,
+    kHitMetricSave = 26,
+    kHitMetricAuto = 27,
+    kHitMetricCancel = 28,
 };
 
 // Everything Flyout's window/input code needs to hand to its renderer. The
@@ -85,6 +90,7 @@ struct FlyoutRenderInput {
     float networkScroll = 0.0f;
     int hoverCommand = 0;
     int hoverValue = 0;
+    const InterfaceMetricEditorState* metricEditor = nullptr;
 };
 
 // Draws the complete flyout into the already-scaled Graphics target, fills

@@ -1,6 +1,7 @@
 add_library(wm_model STATIC
   format.cpp
   history.cpp
+  interface_metric.cpp
   metrics.cpp
   sampling_policy.cpp
   settings_update.cpp
@@ -17,6 +18,7 @@ add_library(wm_collectors STATIC
   details.cpp
   hardware_info.cpp
   network.cpp
+  network_control.cpp
   sampler.cpp
   temperature_client.cpp
   temperature_payload.cpp

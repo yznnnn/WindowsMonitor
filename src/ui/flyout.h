@@ -7,6 +7,9 @@
 #include <windows.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace wm {
@@ -31,6 +34,19 @@ struct FlyoutHitTarget {
     float bottom = 0.0f;
     int command = 0;
     int value = 0;
+};
+
+// In-flyout editor for an adapter's IPv4/IPv6 interface metric. The window
+// keeps the text and error state so the renderer stays a pure projection of
+// this snapshot-like input.
+struct InterfaceMetricEditorState {
+    bool active = false;
+    std::uint64_t luid = 0;
+    std::wstring adapterName;
+    std::wstring input;
+    std::wstring error;
+    InterfaceMetric ipv4;
+    InterfaceMetric ipv6;
 };
 
 class Flyout {
@@ -72,6 +88,11 @@ private:
     void Navigate(FlyoutPage page, int gpuIndex = -1);
     void GoBack();
     void PostAction(int action, int value = 0);
+    void OpenInterfaceMetricEditor(std::size_t networkIndex);
+    void CancelInterfaceMetricEditor();
+    void SubmitInterfaceMetricEditor();
+    void RestoreAutomaticInterfaceMetric();
+    void SendInterfaceMetricRequest(std::optional<std::uint32_t> metric);
     double GapThresholdSeconds() const;
 
     HINSTANCE instance_ = nullptr;
@@ -97,6 +118,7 @@ private:
     int hoverValue_ = 0;
     bool trackingMouse_ = false;
     float networkScroll_ = 0.0f;
+    InterfaceMetricEditorState metricEditor_;
 };
 
 }  // namespace wm

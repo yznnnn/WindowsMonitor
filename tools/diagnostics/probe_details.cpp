@@ -77,6 +77,9 @@ int main() {
         for (std::size_t i = 0; i < interface.ipv6Addresses.size(); ++i) {
             std::printf("%s%s", i == 0 ? "" : ",", ToUtf8(interface.ipv6Addresses[i]).c_str());
         }
+        std::printf(" | metric4=%s | metric6=%s",
+                    ToUtf8(wm::FormatInterfaceMetric(interface.ipv4Metric)).c_str(),
+                    ToUtf8(wm::FormatInterfaceMetric(interface.ipv6Metric)).c_str());
         std::printf("\n");
     }
     return 0;

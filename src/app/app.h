@@ -11,6 +11,10 @@
 
 namespace wm {
 
+namespace ui {
+struct NetworkMetricRequest;
+}
+
 class Flyout;
 class HardwareInventory;
 class Sampler;
@@ -57,6 +61,7 @@ private:
     void RefreshTemperatureState();
     void RefreshThemeFromSystem(bool force);
     void HandleUiAction(int action, int value);
+    LRESULT HandleNetworkMetricRequest(const ui::NetworkMetricRequest& request);
     void RefreshFlyout();
     const HardwareInfo* CurrentHardwareInfo() const;
     RECT GetTrayAnchor(bool& anchorValid) const;

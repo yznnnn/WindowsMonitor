@@ -416,6 +416,18 @@ bool IsRemoteDisplayDeviceInstance(std::wstring_view instanceId) {
                TRUE) == CSTR_EQUAL;
 }
 
+bool IsUnknownGpuLuid(std::uint32_t luidHigh, std::uint32_t luidLow,
+                      const std::vector<GpuAdapterSample>& adapters,
+                      const std::vector<std::uint64_t>& ignoredLuids) {
+    const std::uint64_t key = GpuLuidKey(luidHigh, luidLow);
+    for (const GpuAdapterSample& adapter : adapters) {
+        if (GpuLuidKey(adapter.luidHigh, adapter.luidLow) == key) {
+            return false;
+        }
+    }
+    return std::find(ignoredLuids.begin(), ignoredLuids.end(), key) == ignoredLuids.end();
+}
+
 bool ParseGpuLuid(const wchar_t* instanceName, std::uint32_t& high, std::uint32_t& low) {
     return ParseLuid(instanceName, high, low);
 }
@@ -526,6 +538,7 @@ void DetailsCollector::Close() {
     gpuDedicatedOk_ = false;
     gpuSharedOk_ = false;
     adapters_.clear();
+    ignoredLuidKeys_.clear();
 
     if (comInitialized_) {
         CoUninitialize();
@@ -535,6 +548,7 @@ void DetailsCollector::Close() {
 
 void DetailsCollector::EnumerateAdapters() {
     adapters_.clear();
+    ignoredLuidKeys_.clear();
 
     const auto displayDevices = ReadDisplayDevicesByLuid();
 
@@ -558,18 +572,19 @@ void DetailsCollector::EnumerateAdapters() {
         }
 
         DXGI_ADAPTER_DESC1 description{};
-        constexpr UINT kIgnoredAdapterFlags =
-            static_cast<UINT>(DXGI_ADAPTER_FLAG_SOFTWARE) |
-            static_cast<UINT>(DXGI_ADAPTER_FLAG_REMOTE);
-        if (SUCCEEDED(adapter->GetDesc1(&description)) &&
-            (description.Flags & kIgnoredAdapterFlags) == 0) {
+        if (SUCCEEDED(adapter->GetDesc1(&description))) {
             const std::uint32_t luidHigh =
                 static_cast<std::uint32_t>(description.AdapterLuid.HighPart);
             const std::uint32_t luidLow = description.AdapterLuid.LowPart;
-            const auto displayDevice =
-                displayDevices.find(GpuLuidKey(luidHigh, luidLow));
-            if (displayDevice != displayDevices.end() &&
-                displayDevice->second.remoteDisplay) {
+            const std::uint64_t luidKey = GpuLuidKey(luidHigh, luidLow);
+            constexpr UINT kIgnoredAdapterFlags =
+                static_cast<UINT>(DXGI_ADAPTER_FLAG_SOFTWARE) |
+                static_cast<UINT>(DXGI_ADAPTER_FLAG_REMOTE);
+            const auto displayDevice = displayDevices.find(luidKey);
+            const bool remoteDisplay = displayDevice != displayDevices.end() &&
+                                       displayDevice->second.remoteDisplay;
+            if ((description.Flags & kIgnoredAdapterFlags) != 0 || remoteDisplay) {
+                ignoredLuidKeys_.push_back(luidKey);
                 adapter->Release();
                 continue;
             }
@@ -676,77 +691,108 @@ std::vector<double> DetailsCollector::ReadCoreSamples() {
 }
 
 std::vector<GpuAdapterSample> DetailsCollector::ReadGpuSamples() {
-    std::vector<GpuAdapterSample> result = adapters_;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const std::vector<RawCounterItem> engineItems =
+            gpuEngineOk_ ? ReadCounterArray(gpuEngineCounter_,
+                                            PDH_FMT_DOUBLE | PDH_FMT_NOCAP100)
+                         : std::vector<RawCounterItem>{};
+        const std::vector<RawCounterItem> dedicatedItems =
+            gpuDedicatedOk_ ? ReadCounterArray(gpuDedicatedCounter_, PDH_FMT_LARGE)
+                            : std::vector<RawCounterItem>{};
+        const std::vector<RawCounterItem> sharedItems =
+            gpuSharedOk_ ? ReadCounterArray(gpuSharedCounter_, PDH_FMT_LARGE)
+                         : std::vector<RawCounterItem>{};
 
-    if (gpuEngineOk_) {
-        std::unordered_map<std::wstring, EngineTotal> totals;
-        const std::vector<RawCounterItem> items =
-            ReadCounterArray(gpuEngineCounter_, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100);
-        for (const RawCounterItem& item : items) {
-            std::uint32_t high = 0;
-            std::uint32_t low = 0;
-            if (!ParseLuid(item.name.c_str(), high, low)) {
+        if (attempt == 0) {
+            auto hasUnknownLuid = [&](const std::vector<RawCounterItem>& items) {
+                for (const RawCounterItem& item : items) {
+                    std::uint32_t high = 0;
+                    std::uint32_t low = 0;
+                    if (!ParseLuid(item.name.c_str(), high, low)) {
+                        continue;
+                    }
+                    if (IsUnknownGpuLuid(high, low, adapters_, ignoredLuidKeys_)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            if (hasUnknownLuid(engineItems) || hasUnknownLuid(dedicatedItems) ||
+                hasUnknownLuid(sharedItems)) {
+                // A display driver update or device restart can assign new LUIDs
+                // while the PDH query stays open. Re-enumerate adapters once so
+                // the new LUIDs are associated with the right GPUs.
+                EnumerateAdapters();
                 continue;
             }
-            const int adapterIndex = FindAdapter(high, low);
-            if (adapterIndex < 0) {
-                continue;
-            }
-            const wchar_t* keyStart = wcsstr(item.name.c_str(), L"luid_0x");
-            if (keyStart == nullptr) {
-                continue;
-            }
-            EngineTotal& total = totals[std::wstring(keyStart)];
-            total.adapterIndex = static_cast<std::size_t>(adapterIndex);
-            total.sum += std::max(0.0, item.doubleValue);
         }
 
-        for (const auto& entry : totals) {
-            const EngineTotal& total = entry.second;
-            if (total.adapterIndex >= result.size()) {
-                continue;
+        std::vector<GpuAdapterSample> result = adapters_;
+
+        if (!engineItems.empty()) {
+            std::unordered_map<std::wstring, EngineTotal> totals;
+            for (const RawCounterItem& item : engineItems) {
+                std::uint32_t high = 0;
+                std::uint32_t low = 0;
+                if (!ParseLuid(item.name.c_str(), high, low)) {
+                    continue;
+                }
+                const int adapterIndex = FindAdapter(high, low);
+                if (adapterIndex < 0) {
+                    continue;
+                }
+                const wchar_t* keyStart = wcsstr(item.name.c_str(), L"luid_0x");
+                if (keyStart == nullptr) {
+                    continue;
+                }
+                EngineTotal& total = totals[std::wstring(keyStart)];
+                total.adapterIndex = static_cast<std::size_t>(adapterIndex);
+                total.sum += std::max(0.0, item.doubleValue);
             }
-            GpuAdapterSample& adapter = result[total.adapterIndex];
-            const double usage = std::clamp(total.sum, 0.0, 100.0);
-            if (!adapter.utilizationValid || usage > adapter.utilizationPercent) {
-                adapter.utilizationValid = true;
-                adapter.utilizationPercent = usage;
+
+            for (const auto& entry : totals) {
+                const EngineTotal& total = entry.second;
+                if (total.adapterIndex >= result.size()) {
+                    continue;
+                }
+                GpuAdapterSample& adapter = result[total.adapterIndex];
+                const double usage = std::clamp(total.sum, 0.0, 100.0);
+                if (!adapter.utilizationValid || usage > adapter.utilizationPercent) {
+                    adapter.utilizationValid = true;
+                    adapter.utilizationPercent = usage;
+                }
             }
         }
+
+        auto accumulateMemory = [&](const std::vector<RawCounterItem>& items, bool dedicated) {
+            for (const RawCounterItem& item : items) {
+                std::uint32_t high = 0;
+                std::uint32_t low = 0;
+                if (!ParseLuid(item.name.c_str(), high, low)) {
+                    continue;
+                }
+                const int adapterIndex = FindAdapter(high, low);
+                if (adapterIndex < 0) {
+                    continue;
+                }
+                GpuAdapterSample& adapter = result[static_cast<std::size_t>(adapterIndex)];
+                const std::uint64_t bytes =
+                    item.largeValue > 0 ? static_cast<std::uint64_t>(item.largeValue) : 0;
+                if (dedicated) {
+                    adapter.dedicatedUsageBytes += bytes;
+                } else {
+                    adapter.sharedUsageBytes += bytes;
+                }
+                adapter.memoryValid = true;
+            }
+        };
+
+        accumulateMemory(dedicatedItems, true);
+        accumulateMemory(sharedItems, false);
+        return result;
     }
 
-    auto accumulateMemory = [&](PDH_HCOUNTER counter, bool dedicated) {
-        const std::vector<RawCounterItem> items = ReadCounterArray(counter, PDH_FMT_LARGE);
-        for (const RawCounterItem& item : items) {
-            std::uint32_t high = 0;
-            std::uint32_t low = 0;
-            if (!ParseLuid(item.name.c_str(), high, low)) {
-                continue;
-            }
-            const int adapterIndex = FindAdapter(high, low);
-            if (adapterIndex < 0) {
-                continue;
-            }
-            GpuAdapterSample& adapter = result[static_cast<std::size_t>(adapterIndex)];
-            const std::uint64_t bytes =
-                item.largeValue > 0 ? static_cast<std::uint64_t>(item.largeValue) : 0;
-            if (dedicated) {
-                adapter.dedicatedUsageBytes += bytes;
-            } else {
-                adapter.sharedUsageBytes += bytes;
-            }
-            adapter.memoryValid = true;
-        }
-    };
-
-    if (gpuDedicatedOk_) {
-        accumulateMemory(gpuDedicatedCounter_, true);
-    }
-    if (gpuSharedOk_) {
-        accumulateMemory(gpuSharedCounter_, false);
-    }
-
-    return result;
+    return adapters_;
 }
 
 DetailsSample DetailsCollector::Sample(bool active) {

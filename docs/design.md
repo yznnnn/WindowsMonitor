@@ -121,6 +121,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 专用/共享显存按 LUID 累加到对应适配器；专用显存总量来自 DXGI。
 - 缺失计数器时显示“不可用”，不伪造 0%。
 - GPU 采集在详情弹窗可见或任务栏处于需要 GPU 详情的模式（全部指标 / 仅硬件）时才打开 PDH 查询，并重新执行 DXGI、SetupAPI 与 NVIDIA NVML 信息枚举；不再需要后释放。
+- 若 PDH 中出现不属于当前适配器列表、也不是被忽略的软件/远程适配器的 LUID（例如显卡驱动更新或设备重启改了 LUID），会立即重新枚举适配器并重新匹配，避免旧进程长期显示占用率 `—` 和“显存不可用”。
 - 温度不通过 PDH 获取，而是由可选的 `WindowsMonitor.SensorHost.exe` 单独读取；未启用温度监控时显示“不可用”。
 
 ## 每核 CPU

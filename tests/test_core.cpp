@@ -553,6 +553,20 @@ void TestRemoteDisplayDetection() {
            "an empty instance ID should not be treated as a remote display");
 }
 
+void TestUnknownGpuLuidDetection() {
+    std::vector<wm::GpuAdapterSample> adapters(2);
+    adapters[0].luidLow = 0x00010ED2;
+    adapters[1].luidLow = 0x428F93CB;
+    const std::vector<std::uint64_t> ignored = {0x00000000000111E8ULL};
+
+    Expect(!wm::IsUnknownGpuLuid(0, 0x00010ED2, adapters, ignored),
+           "an enumerated adapter LUID should not be considered unknown");
+    Expect(!wm::IsUnknownGpuLuid(0, 0x00000111E8, adapters, ignored),
+           "an ignored software or remote adapter LUID should not trigger re-enumeration");
+    Expect(wm::IsUnknownGpuLuid(0, 0xDEADBEEF, adapters, ignored),
+           "a new LUID missing from the cached adapters should require re-enumeration");
+}
+
 void TestGpuVersionFormatting() {
     Expect(wm::NvidiaShortDriverVersion(L"32.0.15.6094") == L"560.94",
            "NVIDIA Windows driver version should convert to the public short version");
@@ -1016,6 +1030,7 @@ int main() {
 #ifndef WM_TEST_MODEL_ONLY
     TestGpuLuidParsing();
     TestRemoteDisplayDetection();
+    TestUnknownGpuLuidDetection();
     TestGpuVersionFormatting();
 #endif
     TestThermalClassification();

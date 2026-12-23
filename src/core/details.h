@@ -19,6 +19,14 @@ bool ParseGpuLuid(const wchar_t* instanceName, std::uint32_t& high, std::uint32_
 // underlying GPU, so it must be recognized by its PnP instance ID and skipped.
 bool IsRemoteDisplayDeviceInstance(std::wstring_view instanceId);
 
+// True when a PDH GPU instance LUID is neither one of the currently enumerated
+// DXGI adapters nor a deliberately ignored adapter (software / remote display).
+// That means the adapter list is stale, for example after a display driver
+// update or device restart assigned new LUIDs while the query stayed open.
+bool IsUnknownGpuLuid(std::uint32_t luidHigh, std::uint32_t luidLow,
+                      const std::vector<GpuAdapterSample>& adapters,
+                      const std::vector<std::uint64_t>& ignoredLuids);
+
 // Converts an NVIDIA Windows display driver version such as 32.0.15.6094 to
 // NVIDIA's public version (560.94). Returns an empty string for unrecognized
 // or non-NVIDIA version formats.
@@ -61,6 +69,7 @@ private:
     bool gpuSharedOk_ = false;
     bool comInitialized_ = false;
     std::vector<GpuAdapterSample> adapters_;
+    std::vector<std::uint64_t> ignoredLuidKeys_;
 };
 
 }  // namespace wm

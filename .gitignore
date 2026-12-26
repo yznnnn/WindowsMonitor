@@ -5,6 +5,9 @@
 /release/
 /Testing/
 
+# Local screenshot cache
+/.screenshots/
+
 # IDE state
 /.vs/
 /.vscode/

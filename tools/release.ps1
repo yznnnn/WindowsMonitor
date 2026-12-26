@@ -28,6 +28,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
+$version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
 if ([string]::IsNullOrWhiteSpace($BuildDir)) {
     $BuildDir = Join-Path $root 'out\release'
 }
@@ -38,7 +39,6 @@ Set-Location -LiteralPath $root
 $BuildDir = [IO.Path]::GetFullPath($BuildDir)
 $DistDir = [IO.Path]::GetFullPath($DistDir)
 
-$version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
 $versionMatch = [regex]::Match($version, '^(?<major>[0-9]+)\.(?<minor>[0-9]+)\.(?<patch>[0-9]+)(?:-[0-9A-Za-z.-]+)?$')
 if (-not $versionMatch.Success) {
     throw "VERSION must contain a semantic version such as 0.2.0 or 0.2.0-rc.1; got '$version'"

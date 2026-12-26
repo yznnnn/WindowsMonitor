@@ -58,5 +58,5 @@ MPL-2.0 组件的对应源码可从上游获取：
 ## 发布包中的许可文件
 
 `tools/release.ps1` 会把本声明、项目 `LICENSE` 和上述五份第三方许可证原文收集到
-`dist/licenses.zip`，并在 `dist/` 根目录保留 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`。
+`release/<version>/WindowsMonitor-<version>-win-x64-licenses.zip`，并在 `release/<version>/` 目录保留 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`。
 分发可执行文件时请一并提供该许可压缩包，不要只分发单独的 exe。

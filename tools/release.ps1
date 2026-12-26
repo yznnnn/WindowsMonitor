@@ -32,7 +32,7 @@ if ([string]::IsNullOrWhiteSpace($BuildDir)) {
     $BuildDir = Join-Path $root 'out\release'
 }
 if ([string]::IsNullOrWhiteSpace($DistDir)) {
-    $DistDir = Join-Path $root 'dist'
+    $DistDir = Join-Path (Join-Path $root 'release') $version
 }
 Set-Location -LiteralPath $root
 $BuildDir = [IO.Path]::GetFullPath($BuildDir)

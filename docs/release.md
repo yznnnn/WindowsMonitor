@@ -15,7 +15,7 @@
 正式产物只有一个可执行文件：
 
 ```text
-dist\WindowsMonitor-0.4.2-win-x64.exe
+release\0.4.2\WindowsMonitor-0.4.2-win-x64.exe
 ```
 
 它会导入的 DLL 只来自 Windows 系统目录（`KERNEL32`、`USER32`、`GDI32`、`gdiplus`、`pdh`、`dxgi`、`bcrypt` 等），不依赖 VC++ 运行库，也不要求主程序旁边放任何文件。主程序 manifest 为 `requireAdministrator`：每次启动都会弹出 UAC，确认后以管理员权限运行。诊断探针、温度探针、校准和测试工具仍是 `asInvoker`。可选温度功能的 13 个文件（辅助进程 exe + LibreHardwareMonitorLib 0.9.6 及其 11 个依赖 DLL）作为 RCDATA 内嵌在同一个 exe 中：
@@ -26,7 +26,7 @@ dist\WindowsMonitor-0.4.2-win-x64.exe
 4. 温度辅助进程仍是独立的 .NET Framework 4.8 进程，只在启用温度时运行，由已提升的主程序启动并继承管理员令牌；不再需要单独提权即可读取温度。Windows 10 1903+ 和 Windows 11 自带 .NET Framework 4.8；1809 等旧系统需另行安装。
 5. LibreHardwareMonitorLib 0.9.6 已移除 WinRing0。CPU 温度还需要单独安装 **PawnIO 2.2.0**（官方签名安装包：<https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe>，安装程序也带数字签名）。未安装 PawnIO 时 GPU 温度仍可用，CPU 温度显示不可用；不要再安装或放行 WinRing0 驱动。
 
-`dist` 中同时生成非运行时文件：
+`release\<version>\` 中同时生成非运行时文件：
 
 - `SHA256SUMS`：本次生成的 `WindowsMonitor-<version>-win-x64.exe` 的 SHA-256，用于检查下载完整性。
 - `WindowsMonitor-<version>-win-x64.release.json`：版本、commit、tag、dirty 标记、构建时间、编译器、CMake 版本、导入的 DLL 列表和 SHA-256。
@@ -63,9 +63,9 @@ pwsh -File .\tools\release.ps1
 - `FileVersionInfo` 与 `VERSION` 一致，并确认主程序 manifest 含 `requireAdministrator`；
 - 用 `objdump -p` 确认每个导入 DLL 都存在于 `%SystemRoot%\System32`；出现 `libstdc++`/`libgcc` 等依赖会失败；
 - 把只有 `WindowsMonitor.exe` 的空目录里的 exe 复制到临时目录，用 `RunAsInvoker` 兼容层运行 `--version` 和 `--prepare-temperature`，确认版本输出和温度载荷解包不依赖旁边文件；兼容层只用于不让 UAC 卡住本地冒烟，正常启动仍走 `requireAdministrator`；
-- 写入 `dist`，生成只覆盖当前版本 exe 的校验和、发布元数据，以及包含项目与第三方许可文本的 `licenses.zip`。
+- 写入 `release\<version>\`，生成只覆盖当前版本 exe 的校验和、发布元数据，以及包含项目与第三方许可文本的 `licenses.zip`。
 
-默认使用独立的 `out\release` 构建目录，产物在 `dist`；`out/` 与 `dist/` 都被 `.gitignore` 忽略，开发/预设构建位于 `out/build/<preset>`。
+默认使用独立的 `out\release` 构建目录，产物在 `release\<version>\`；`out/` 与 `release/` 都被 `.gitignore` 忽略，开发/预设构建位于 `out/build/<preset>`。
 
 ## GitHub 发布
 
@@ -75,9 +75,9 @@ pwsh -File .\tools\release.ps1
 
 1. Tag 选择已经与 `HEAD` 对齐的 `v<VERSION>`，标题使用 `WindowsMonitor <VERSION>`。
 2. 正文可复用 `CHANGELOG.md` 中对应版本的条目，并醒目标注当前安装包未签名、需要管理员权限。
-3. 上传当前版本的 `WindowsMonitor-<VERSION>-win-x64.exe`、`SHA256SUMS`、`WindowsMonitor-<VERSION>-win-x64.release.json` 和 `WindowsMonitor-<VERSION>-win-x64-licenses.zip`。`dist` 中可能还留有历史版本或 `out` 构建目录，它们是本地产物且已被 `.gitignore` 忽略，不应上传，也不应提交到仓库。
+3. 上传当前版本的 `WindowsMonitor-<VERSION>-win-x64.exe`、`SHA256SUMS`、`WindowsMonitor-<VERSION>-win-x64.release.json` 和 `WindowsMonitor-<VERSION>-win-x64-licenses.zip`。`release\<version>\` 中可能还留有历史产物或 `out` 构建目录，它们是本地产物且已被 `.gitignore` 忽略，不应上传，也不应提交到仓库。
 
-`dist\SHA256SUMS` 仅包含当前这次发布脚本生成的 exe；不要把它与历史版本混合使用。
+`release\<version>\SHA256SUMS` 仅包含当前这次发布脚本生成的 exe；不要把它与历史版本混合使用。
 
 ## 手工冒烟检查
 

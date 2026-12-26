@@ -82,10 +82,10 @@ pwsh -File .\tools\release.ps1
 
 脚本使用独立的 `out\release` 目录，强制内嵌温度载荷，构建并运行测试，检查 exe 的版本资源、`requireAdministrator` manifest 和 DLL 导入表（所有导入必须来自 `%SystemRoot%\System32`），再把单个 exe 放进空目录，以 `RunAsInvoker` 兼容层执行 `--version`、`--prepare-temperature` 冒烟测试（避开 UAC 阻断），最后写入：
 
-- `dist\WindowsMonitor-0.4.2-win-x64.exe`：唯一需要分发的可执行文件；
-- `dist\SHA256SUMS`：该 exe 的 SHA-256；
-- `dist\WindowsMonitor-0.4.2-win-x64.release.json`：版本、commit、工具链、导入表等来源信息；
-- `dist\WindowsMonitor-0.4.2-win-x64-licenses.zip`、`dist\LICENSE`、`dist\THIRD_PARTY_NOTICES.md`：项目与第三方组件许可证附件。
+- `release\0.4.2\WindowsMonitor-0.4.2-win-x64.exe`：唯一需要分发的可执行文件；
+- `release\0.4.2\SHA256SUMS`：该 exe 的 SHA-256；
+- `release\0.4.2\WindowsMonitor-0.4.2-win-x64.release.json`：版本、commit、工具链、导入表等来源信息；
+- `release\0.4.2\WindowsMonitor-0.4.2-win-x64-licenses.zip`、`release\0.4.2\LICENSE`、`release\0.4.2\THIRD_PARTY_NOTICES.md`：项目与第三方组件许可证附件。
 
 开发期间可加 `-AllowDirty` 跳过干净工作树和 tag 校验，仅作本地验证；脚本会打印警告并在元数据中标记 `dirty`。当前未配置代码签名，Windows 可能对新的未签名下载显示 SmartScreen 提示。完整流程、约束和待办见 [docs/release.md](docs/release.md)。
 

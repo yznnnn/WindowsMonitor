@@ -69,7 +69,7 @@ pwsh -File .\tools\release.ps1
 
 ## GitHub 发布
 
-仓库的 `master` 与全部版本标签（`v0.2.0` 至当前版本）均在公开前统一了作者身份；推送时使用普通推送即可。建议在 GitHub 仓库设置中开启 Private vulnerability reporting，并在 About 中填写简介与主题标签。
+仓库的 `main` 与全部版本标签（`v0.2.0` 至当前版本）均在公开前统一了作者身份；推送时使用普通推送即可。建议在 GitHub 仓库设置中开启 Private vulnerability reporting，并在 About 中填写简介与主题标签。
 
 在 GitHub 创建 Release 时：
 

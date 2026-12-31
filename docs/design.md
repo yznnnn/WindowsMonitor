@@ -169,7 +169,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 根目录 `VERSION` 是 SemVer 2.0.0 版本号的唯一可写来源；CMake 生成 `wm_version.h`、Windows `VERSIONINFO` 和 `requireAdministrator` manifest（仅主程序；诊断、测试工具保持 `asInvoker`）。`FileVersion` 为四段数值，`ProductVersion` 保留完整 SemVer 字符串。每次启动主程序都有 UAC 确认。
 - Git tag 为 `v<VERSION>`；`tools/release.ps1` 默认校验工作树干净且 `HEAD` 正好带有该 tag，`-AllowDirty` 仅用于本地验证。
 - 产物为 `release\<version>\WindowsMonitor-<version>-win-x64.exe`，附带 `SHA256SUMS` 和 `.release.json` 来源信息。脚本检查导入表只包含 Windows 系统 DLL，并在只含单个 exe 的空目录中做版本输出和温度载荷解包冒烟测试。
-- 仅本机 w64devkit 发布；代码签名、安装包、自动更新和 CI 待后续实现。
+- 仅本机 w64devkit 发布；CI 已覆盖 MSVC 构建与测试（见 `.github/workflows/ci.yml`）；代码签名、安装包和自动更新待后续实现。
 
 ## 后续阶段
 
@@ -201,6 +201,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 24 小时 soak test
 - 高对比度、键盘操作
 - 自动更新策略
+- 工程审查整改与低占用、长跑稳定性优化：按 [docs/optimization.md](optimization.md) 的 P0–P3 批次推进，先修安全与稳定性底线，再补“默认开启任务栏监控”基准下的资源实测
 
 ### M6：每网卡实时网速（已实现）
 
@@ -228,4 +229,4 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 | 24 小时 | 句柄、GDI、USER 对象不持续增长 |
 | 启动 | 到托盘小于 500 ms |
 
-当前实测见仓库根目录 README。
+当前实测见仓库根目录 README（注意 README 的托盘基线为关闭任务栏监控时测得；默认开启任务栏 AllMetrics 模式的口径与工程审查整改计划见 [docs/optimization.md](optimization.md)）。

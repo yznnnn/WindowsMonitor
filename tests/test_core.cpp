@@ -5,7 +5,10 @@
 #include "core/details.h"
 #include "core/hardware_info.h"
 #include "core/temperature_payload.h"
+#include "core/secure_storage.h"
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
 #endif
 #include "core/history.h"
 #include "core/sampling_policy.h"
@@ -885,6 +888,92 @@ void TestTaskbarWaveform() {
            "only the valid bucket should be drawn when the latest sample is missing");
 }
 
+#ifndef WM_TEST_MODEL_ONLY
+void ResetTreeDaclForCleanup(const std::filesystem::path& root) {
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(
+             root, std::filesystem::directory_options::skip_permission_denied, ec)) {
+        std::error_code typeEc;
+        if (entry.is_directory(typeEc) && !typeEc) {
+            wm::secure::GrantCurrentUserDirectoryRepairRights(entry.path().wstring());
+        } else {
+            wm::secure::GrantCurrentUserFileRepairRights(entry.path().wstring());
+        }
+    }
+    wm::secure::GrantCurrentUserDirectoryRepairRights(root.wstring());
+}
+
+void TestSecureStorageAcl() {
+    std::error_code ec;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path(ec) /
+        (L"wm-secure-test-" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(root, ec);
+    const std::wstring dir = (root / L"payload").wstring();
+
+    std::wstring error;
+    Expect(wm::secure::EnsureSecureDirectory(dir, &error),
+           "EnsureSecureDirectory should create and secure a directory");
+    Expect(wm::secure::VerifySecureDirectory(dir),
+           "secured directory should pass protected DACL verification");
+    Expect(!wm::secure::VerifySecureDirectory((root / L"missing").wstring()),
+           "missing directory must not pass verification");
+
+    // Simulate a tampered DACL that grants Everyone full write access.
+    SetNamedSecurityInfoW(const_cast<LPWSTR>(dir.c_str()), SE_FILE_OBJECT,
+                          DACL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, nullptr);
+    PSECURITY_DESCRIPTOR rawSd = nullptr;
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        L"D:(A;;FA;;;WD)", SDDL_REVISION_1, &rawSd, nullptr);
+    PACL weakDacl = nullptr;
+    BOOL present = FALSE;
+    BOOL defaulted = FALSE;
+    GetSecurityDescriptorDacl(rawSd, &present, &weakDacl, &defaulted);
+    SetNamedSecurityInfoW(const_cast<LPWSTR>(dir.c_str()), SE_FILE_OBJECT,
+                          DACL_SECURITY_INFORMATION, nullptr, nullptr, weakDacl, nullptr);
+    LocalFree(rawSd);
+    Expect(!wm::secure::VerifySecureDirectory(dir),
+           "Everyone-writable DACL must fail verification");
+
+    Expect(wm::secure::EnsureSecureDirectory(dir, &error),
+           "EnsureSecureDirectory should repair a tampered DACL");
+    Expect(wm::secure::VerifySecureDirectory(dir),
+           "repaired directory should verify secure");
+
+    const char sample[] = "font-or-payload-bytes";
+    const std::wstring file = dir + L"\\cache.bin";
+    Expect(wm::secure::GrantCurrentUserDirectoryRepairRights(dir),
+           "repair rights should allow owner to stage files in hardened dir");
+    Expect(wm::secure::WriteFileAtomically(file, sample, sizeof(sample)),
+           "atomic write should create cache file");
+    Expect(wm::secure::ApplyAdminOnlyDirectoryAcl(dir),
+           "re-apply hardened directory ACL after staging file");
+    Expect(wm::secure::FileMatchesBytes(file, sample, sizeof(sample)),
+           "FileMatchesBytes should confirm identical bytes");
+    const char other[] = "FONT-or-payload-bytes";  // same size, different content
+    static_assert(sizeof(other) == sizeof(sample));
+    Expect(!wm::secure::FileMatchesBytes(file, other, sizeof(other)),
+           "same-size content mismatch must not match");
+    Expect(wm::secure::ApplyAdminOnlyFileAcl(file), "file ACL hardening should succeed");
+    Expect(wm::secure::FileMatchesBytes(file, sample, sizeof(sample)),
+           "hardened file ACL must still permit read access");
+    if (!wm::secure::IsCurrentProcessElevated()) {
+        HANDLE writeHandle =
+            CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        const DWORD writeErr = GetLastError();
+        if (writeHandle != INVALID_HANDLE_VALUE) {
+            CloseHandle(writeHandle);
+        }
+        Expect(writeHandle == INVALID_HANDLE_VALUE && writeErr == ERROR_ACCESS_DENIED,
+               "non-elevated process must be denied write access to hardened file");
+    }
+
+    ResetTreeDaclForCleanup(root);
+    std::filesystem::remove_all(root, ec);
+}
+#endif
+
 #ifdef WM_HAVE_EMBEDDED_SENSORHOST
 void TestEmbeddedTemperaturePayload() {
     std::error_code ec;
@@ -942,19 +1031,110 @@ void TestEmbeddedTemperaturePayload() {
         const std::wstring second = wm::EnsureTemperaturePayload(root.wstring(), &secondError);
         Expect(second == first && secondError.empty(),
                "a second call should reuse the verified payload");
+        Expect(wm::secure::VerifySecureDirectory(payloadDirectory.wstring()) &&
+                   wm::secure::VerifySecureDirectory(root.wstring()),
+               "extracted payload and runtime root must have admin-only write DACL");
 
-        {
-            std::ofstream corrupt(helper, std::ios::binary | std::ios::trunc);
-            corrupt << "corrupt";
+        if (!wm::secure::IsCurrentProcessElevated()) {
+            HANDLE writeHandle =
+                CreateFileW(helper.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+            const DWORD writeErr = GetLastError();
+            if (writeHandle != INVALID_HANDLE_VALUE) {
+                CloseHandle(writeHandle);
+            }
+            Expect(writeHandle == INVALID_HANDLE_VALUE && writeErr == ERROR_ACCESS_DENIED,
+                   "medium-integrity user must not be able to overwrite payload executable");
         }
+
+        // Replace the file with same-sized different bytes after temporarily
+        // restoring owner write rights, verifying full byte comparison (not
+        // size-only comparison) triggers repair.
+        {
+            const std::wstring sid = wm::secure::CurrentUserSidString();
+            PSECURITY_DESCRIPTOR rawSd = nullptr;
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                (L"D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + sid + L")").c_str(), SDDL_REVISION_1,
+                &rawSd, nullptr);
+            PACL dacl = nullptr;
+            BOOL present = FALSE;
+            BOOL defaulted = FALSE;
+            GetSecurityDescriptorDacl(rawSd, &present, &dacl, &defaulted);
+            SetNamedSecurityInfoW(const_cast<LPWSTR>(helper.wstring().c_str()), SE_FILE_OBJECT,
+                                  DACL_SECURITY_INFORMATION, nullptr, nullptr, dacl, nullptr);
+            LocalFree(rawSd);
+        }
+        std::vector<unsigned char> originalBytes;
+        {
+            HANDLE readHandle = CreateFileW(helper.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            std::vector<unsigned char> buf(static_cast<std::size_t>(helperSize));
+            DWORD read = 0;
+            if (readHandle != INVALID_HANDLE_VALUE &&
+                ReadFile(readHandle, buf.data(), static_cast<DWORD>(buf.size()), &read, nullptr) !=
+                    FALSE &&
+                read == buf.size()) {
+                originalBytes = buf;
+            }
+            if (readHandle != INVALID_HANDLE_VALUE) {
+                CloseHandle(readHandle);
+            }
+        }
+        Expect(!originalBytes.empty(), "test should read original helper bytes");
+        {
+            HANDLE writeHandle = CreateFileW(helper.c_str(), GENERIC_WRITE, 0, nullptr,
+                                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            std::vector<unsigned char> tampered(originalBytes.size(), 0x41);
+            DWORD written = 0;
+            const BOOL ok = writeHandle != INVALID_HANDLE_VALUE &&
+                            WriteFile(writeHandle, tampered.data(),
+                                      static_cast<DWORD>(tampered.size()), &written, nullptr) !=
+                                FALSE;
+            if (writeHandle != INVALID_HANDLE_VALUE) {
+                CloseHandle(writeHandle);
+            }
+            Expect(ok && written == originalBytes.size(),
+                   "test should write same-sized tampered helper content");
+        }
+        Expect(wm::secure::FileMatchesBytes(helper.wstring(), originalBytes.data(),
+                                           originalBytes.size()) == false,
+               "tampered same-size helper must differ from original bytes");
         std::wstring thirdError;
         const std::wstring third = wm::EnsureTemperaturePayload(root.wstring(), &thirdError);
         Expect(third == first, "corrupted payload should be repaired at the same path");
         const std::uintmax_t repairedSize = std::filesystem::file_size(helper, ec);
         Expect(!ec && repairedSize == helperSize,
                "repaired helper should match the original payload size");
+        Expect(!originalBytes.empty() &&
+                   wm::secure::FileMatchesBytes(helper.wstring(), originalBytes.data(),
+                                               originalBytes.size()),
+               "repaired helper bytes must match original payload");
+
+        // Tamper with directory DACL only and verify next call restores ACL.
+        SetNamedSecurityInfoW(const_cast<LPWSTR>(payloadDirectory.wstring().c_str()),
+                              SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                              nullptr, nullptr);
+        PSECURITY_DESCRIPTOR weakSd = nullptr;
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;FA;;;WD)", SDDL_REVISION_1, &weakSd, nullptr);
+        PACL weakDacl = nullptr;
+        BOOL present = FALSE;
+        BOOL defaulted = FALSE;
+        GetSecurityDescriptorDacl(weakSd, &present, &weakDacl, &defaulted);
+        SetNamedSecurityInfoW(const_cast<LPWSTR>(payloadDirectory.wstring().c_str()),
+                              SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                              weakDacl, nullptr);
+        LocalFree(weakSd);
+        Expect(!wm::secure::VerifySecureDirectory(payloadDirectory.wstring()),
+               "tampered payload directory DACL must fail verification");
+        std::wstring fourthError;
+        const std::wstring fourth = wm::EnsureTemperaturePayload(root.wstring(), &fourthError);
+        Expect(fourth == first &&
+                   wm::secure::VerifySecureDirectory(payloadDirectory.wstring()),
+               "EnsureTemperaturePayload should repair tampered directory DACL");
     }
 
+    ResetTreeDaclForCleanup(root);
     std::filesystem::remove_all(root, ec);
 }
 #endif
@@ -1020,6 +1200,9 @@ int main() {
     TestAggregateNetworkRatesPrefersHardware();
     TestNetworkDisplayPolicies();
     TestSamplingPlan();
+#ifndef WM_TEST_MODEL_ONLY
+    TestSecureStorageAcl();
+#endif
     TestSettingsValidation();
     TestTrayTooltip();
 #ifndef WM_TEST_MODEL_ONLY

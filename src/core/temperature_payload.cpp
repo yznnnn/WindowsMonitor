@@ -1,4 +1,5 @@
 #include "core/temperature_payload.h"
+#include "core/secure_storage.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -20,7 +21,6 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::size_t kSha256Bytes = 32;
-constexpr std::size_t kMaxPayloadFileBytes = 64 * 1024 * 1024;
 
 struct PayloadSpec {
     UINT resourceId;
@@ -150,45 +150,8 @@ bool ComputePayloadKey(const std::vector<PayloadFile>& files, std::wstring& key)
     return true;
 }
 
-bool ReadFileBytes(const std::wstring& path, std::vector<unsigned char>& bytes) {
-    const HANDLE file =
-        CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-
-    LARGE_INTEGER fileSize{};
-    bool ok = GetFileSizeEx(file, &fileSize) != FALSE && fileSize.QuadPart >= 0 &&
-              fileSize.QuadPart <= static_cast<LONGLONG>(kMaxPayloadFileBytes);
-    if (ok) {
-        bytes.resize(static_cast<std::size_t>(fileSize.QuadPart));
-        std::size_t offset = 0;
-        while (offset < bytes.size()) {
-            const DWORD chunk = static_cast<DWORD>(
-                std::min<std::size_t>(bytes.size() - offset, 1024 * 1024));
-            DWORD read = 0;
-            if (ReadFile(file, bytes.data() + offset, chunk, &read, nullptr) == FALSE || read == 0) {
-                ok = false;
-                break;
-            }
-            offset += read;
-        }
-    }
-    CloseHandle(file);
-    return ok;
-}
-
 bool FileMatches(const fs::path& path, const PayloadFile& expected) {
-    std::vector<unsigned char> actual;
-    if (!ReadFileBytes(path.wstring(), actual)) {
-        return false;
-    }
-    if (actual.size() != expected.size) {
-        return false;
-    }
-    return actual.empty() ||
-           std::memcmp(actual.data(), expected.data, actual.size()) == 0;
+    return secure::FileMatchesBytes(path.wstring(), expected.data, expected.size);
 }
 
 bool DirectoryMatches(const fs::path& directory, const std::vector<PayloadFile>& files) {
@@ -231,14 +194,6 @@ bool WritePayloadFile(const fs::path& path, const PayloadFile& file, DWORD& erro
     return ok;
 }
 
-void RemovePayloadFiles(const fs::path& directory, const std::vector<PayloadFile>& files) {
-    std::error_code ignored;
-    for (const PayloadFile& file : files) {
-        fs::remove(directory / file.name, ignored);
-    }
-    fs::remove(directory, ignored);
-}
-
 bool IsPayloadDirectoryName(const std::wstring& name) {
     if (name.rfind(L"tmp-", 0) == 0) {
         return true;
@@ -261,7 +216,12 @@ void CleanupOtherPayloadDirectories(const fs::path& runtimeDirectory, const std:
         iterator.increment(enumerationError);
 
         std::error_code typeError;
-        if (!entry.is_directory(typeError) || typeError) {
+        if (!entry.is_directory(typeError) || typeError || entry.is_symlink(typeError)) {
+            continue;
+        }
+        const DWORD attributes = GetFileAttributesW(entry.path().c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES &&
+            (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
             continue;
         }
         const std::wstring name = entry.path().filename().wstring();
@@ -272,6 +232,47 @@ void CleanupOtherPayloadDirectories(const fs::path& runtimeDirectory, const std:
         std::error_code ignored;
         fs::remove_all(entry.path(), ignored);
     }
+}
+
+// Replaces payload contents inside an already-existing target directory using
+// same-volume per-file moves. Each staged file already carries its protected
+// read-only ACL, which MoveFileEx preserves within the volume.
+bool ReplacePayloadContents(const fs::path& stagingDirectory,
+                            const fs::path& finalDirectory,
+                            const std::vector<PayloadFile>& files) {
+    std::error_code ec;
+    if (!secure::GrantCurrentUserDirectoryRepairRights(finalDirectory.wstring())) {
+        return false;
+    }
+    for (const PayloadFile& file : files) {
+        const fs::path target = finalDirectory / file.name;
+        if (MoveFileExW((stagingDirectory / file.name).c_str(), target.c_str(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == FALSE) {
+            return false;
+        }
+        secure::ApplyAdminOnlyFileAcl(target.wstring());
+    }
+    // Remove unexpected regular files left behind in a tampered directory.
+    fs::directory_iterator it(finalDirectory, ec);
+    const fs::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const fs::path candidate = it->path();
+        const std::wstring name = candidate.filename().wstring();
+        const bool known = std::any_of(files.begin(), files.end(), [&](const PayloadFile& f) {
+            return name == f.name;
+        });
+        if (!known) {
+            const DWORD attrs = GetFileAttributesW(candidate.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES &&
+                (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0) {
+                DeleteFileW(candidate.c_str());
+            }
+        }
+    }
+    secure::ApplyAdminOnlyDirectoryAcl(finalDirectory.wstring());
+    std::error_code removeEc;
+    fs::remove(stagingDirectory, removeEc);
+    return true;
 }
 
 }  // namespace
@@ -298,10 +299,7 @@ std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std:
 
     const fs::path runtime(runtimeDirectory);
     const fs::path finalDirectory = runtime / key;
-    if (DirectoryMatches(finalDirectory, files)) {
-        CleanupOtherPayloadDirectories(runtime, key);
-        return (finalDirectory / files[0].name).wstring();
-    }
+    const bool elevated = secure::IsCurrentProcessElevated();
 
     std::error_code ec;
     fs::create_directories(runtime, ec);
@@ -309,13 +307,33 @@ std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std:
         SetError(error, ErrorWithCode(L"无法创建温度运行时目录", static_cast<DWORD>(ec.value())));
         return {};
     }
+    // Elevated processes lock down the runtime root before staging anything in
+    // it so a medium-integrity process can never write into it. Non-elevated
+    // probes (for example --prepare-temperature under RunAsInvoker) apply the
+    // same ACL after the initial payload has been placed inside.
+    if (elevated && !secure::EnsureSecureDirectory(runtime.wstring(), error)) {
+        return {};
+    }
 
+    if (secure::VerifySecureDirectory(finalDirectory.wstring()) &&
+        DirectoryMatches(finalDirectory, files) &&
+        secure::VerifySecureDirectory(runtime.wstring())) {
+        for (const PayloadFile& file : files) {
+            secure::ApplyAdminOnlyFileAcl((finalDirectory / file.name).wstring());
+        }
+        CleanupOtherPayloadDirectories(runtime, key);
+        return (finalDirectory / files[0].name).wstring();
+    }
+
+    // Stage in the parent directory (same volume, user-writable for non-admin
+    // smoke runs) and only lock down DACLs after the files are written.
+    const fs::path stagingParent = runtime.parent_path().empty() ? runtime : runtime.parent_path();
     fs::path stagingDirectory;
     for (int attempt = 0; attempt < 100; ++attempt) {
-        const std::wstring name = L"tmp-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
-                                  std::to_wstring(GetTickCount64()) + L"-" +
+        const std::wstring name = L"wm-payload-tmp-" + std::to_wstring(GetCurrentProcessId()) +
+                                  L"-" + std::to_wstring(GetTickCount64()) + L"-" +
                                   std::to_wstring(attempt);
-        const fs::path candidate = runtime / name;
+        const fs::path candidate = stagingParent / name;
         std::error_code createError;
         if (fs::create_directory(candidate, createError)) {
             stagingDirectory = candidate;
@@ -352,28 +370,46 @@ std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std:
         return {};
     }
 
-    std::error_code renameError;
-    fs::rename(stagingDirectory, finalDirectory, renameError);
-    if (renameError) {
-        if (DirectoryMatches(finalDirectory, files)) {
+    DWORD attrs = GetFileAttributesW(finalDirectory.wstring().c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES &&
+        (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | ~FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        RemoveDirectoryW(finalDirectory.wstring().c_str());
+        DeleteFileW(finalDirectory.wstring().c_str());
+        attrs = INVALID_FILE_ATTRIBUTES;
+    }
+
+    bool installed = false;
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        std::error_code renameError;
+        fs::rename(stagingDirectory, finalDirectory, renameError);
+        installed = !renameError;
+        if (installed) {
+            for (const PayloadFile& file : files) {
+                if (!secure::ApplyAdminOnlyFileAcl((finalDirectory / file.name).wstring())) {
+                    installed = false;
+                    break;
+                }
+            }
+        }
+    } else {
+        // Move while staging still has default owner-writable DACL so source
+        // files can be deleted from staging by non-elevated owners.
+        installed = ReplacePayloadContents(stagingDirectory, finalDirectory, files);
+        if (!installed) {
             std::error_code ignored;
             fs::remove_all(stagingDirectory, ignored);
-        } else {
-            RemovePayloadFiles(finalDirectory, files);
-            renameError.clear();
-            fs::rename(stagingDirectory, finalDirectory, renameError);
-            if (renameError) {
-                std::error_code ignored;
-                fs::remove_all(stagingDirectory, ignored);
-                SetError(error, ErrorWithCode(L"无法准备温度辅助进程目录",
-                                              static_cast<DWORD>(renameError.value())));
-                return {};
+            if (secure::VerifySecureDirectory(finalDirectory.wstring()) &&
+                DirectoryMatches(finalDirectory, files)) {
+                installed = true;
             }
         }
     }
 
-    if (!DirectoryMatches(finalDirectory, files)) {
-        SetError(error, L"温度辅助进程文件校验失败");
+    if (!installed || !secure::EnsureSecureDirectory(runtime.wstring(), nullptr) ||
+        !secure::ApplyAdminOnlyDirectoryAcl(finalDirectory.wstring()) ||
+        !secure::VerifySecureDirectory(finalDirectory.wstring()) ||
+        !DirectoryMatches(finalDirectory, files)) {
+        SetError(error, L"无法准备安全温度辅助进程目录（请以管理员权限运行一次以修复）");
         return {};
     }
 
@@ -400,3 +436,7 @@ std::wstring EnsureTemperaturePayload(std::wstring* error) {
 }
 
 }  // namespace wm
+
+
+
+

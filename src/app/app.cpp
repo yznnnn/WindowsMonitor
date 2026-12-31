@@ -90,13 +90,21 @@ int App::Run() {
     }
 
     MSG message{};
-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+    for (;;) {
+        const BOOL ret = GetMessageW(&message, nullptr, 0, 0);
+        if (ret == 0) {
+            break;
+        }
+        if (ret == -1) {
+            Cleanup();
+            return 1;
+        }
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
 
     Cleanup();
-    return 0;
+    return static_cast<int>(message.wParam);
 }
 
 bool App::Initialize() {
@@ -119,6 +127,9 @@ bool App::Initialize() {
     if (window_ == nullptr) {
         return false;
     }
+    // Allow cross-integrity single-instance wake-up (for example when a second
+    // instance runs at a lower integrity level via RunAsInvoker).
+    ChangeWindowMessageFilterEx(window_, kShowMessage, MSGFLT_ALLOW, nullptr);
 
     tray_ = std::make_unique<TrayIcon>(window_, kTrayMessage, kTrayIconId);
     flyout_ = std::make_unique<Flyout>(instance_, window_);

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <system_error>
 
 namespace wm {
 namespace {
@@ -45,12 +46,17 @@ Sampler::~Sampler() {
     }
 }
 
-void Sampler::Start() {
+bool Sampler::Start() {
     if (thread_.joinable()) {
-        return;
+        return true;
     }
     stopRequested_.store(false, std::memory_order_release);
-    thread_ = std::thread(&Sampler::Run, this);
+    try {
+        thread_ = std::thread(&Sampler::Run, this);
+    } catch (const std::system_error&) {
+        return false;
+    }
+    return true;
 }
 
 void Sampler::Stop() {
@@ -108,68 +114,95 @@ Snapshot Sampler::Latest() const {
 }
 
 void Sampler::Run() {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
-    State state;
-    bool needReset = true;
+    HANDLE timer = nullptr;
+    try {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        State state;
+        bool needReset = true;
 
-    while (!stopRequested_.load(std::memory_order_acquire)) {
-        if (!IsActive()) {
-            needReset = true;
-            state.detailsSampled = false;
+        while (!stopRequested_.load(std::memory_order_acquire)) {
+            if (!IsActive()) {
+                needReset = true;
+                state.detailsSampled = false;
+                try {
+                    details_.Sample(false);
+                    network_.Sample(false);
+                } catch (...) {
+                }
+                if (stopEvent_ != nullptr) {
+                    WaitForSingleObject(stopEvent_, 250);
+                } else {
+                    Sleep(250);
+                }
+                continue;
+            }
+
+            const int intervalMs =
+                std::clamp(intervalMs_.load(std::memory_order_acquire), 250, 60000);
+            try {
+                Snapshot snapshot = TakeSample(state, needReset);
+                needReset = false;
+                buffer_.Write(snapshot);
+                if (notifyWindow_ != nullptr) {
+                    PostMessageW(notifyWindow_, snapshotMessage_, 0, 0);
+                }
+            } catch (...) {
+                // A single failing sample (allocation failure, PDH/driver
+                // exception) must never terminate the process or spike the
+                // next delta. Keep previous snapshot and re-baseline.
+                needReset = true;
+                state.detailsSampled = false;
+            }
+
+            if (timer == nullptr) {
+                Sleep(static_cast<DWORD>(intervalMs));
+                continue;
+            }
+
+            LARGE_INTEGER due{};
+            due.QuadPart = -static_cast<LONGLONG>(intervalMs) * 10000LL;  // relative
+            SetWaitableTimerEx(timer, &due, intervalMs, nullptr, nullptr, nullptr, 50);
+
+            HANDLE waitHandles[3];
+            DWORD waitCount = 0;
+            waitHandles[waitCount++] = timer;
+            if (stopEvent_ != nullptr) {
+                waitHandles[waitCount++] = stopEvent_;
+            }
+            if (wakeEvent_ != nullptr) {
+                waitHandles[waitCount++] = wakeEvent_;
+            }
+            const DWORD result = WaitForMultipleObjects(waitCount, waitHandles, FALSE, INFINITE);
+            if (result >= WAIT_OBJECT_0 && result < WAIT_OBJECT_0 + waitCount) {
+                const HANDLE signaled = waitHandles[result - WAIT_OBJECT_0];
+                if (signaled == stopEvent_ || stopRequested_.load(std::memory_order_acquire)) {
+                    break;
+                }
+            } else if (result == WAIT_FAILED) {
+                Sleep(static_cast<DWORD>(intervalMs));
+            }
+        }
+
+        if (timer != nullptr) {
+            CloseHandle(timer);
+        }
+        // Close the PDH query and uninitialize COM on the thread that opened it.
+        try {
             details_.Sample(false);
             network_.Sample(false);
-            if (stopEvent_ != nullptr) {
-                WaitForSingleObject(stopEvent_, 250);
-            } else {
-                Sleep(250);
-            }
-            continue;
+        } catch (...) {
         }
-
-        const Snapshot snapshot = TakeSample(state, needReset);
-        needReset = false;
-        buffer_.Write(snapshot);
-        if (notifyWindow_ != nullptr) {
-            PostMessageW(notifyWindow_, snapshotMessage_, 0, 0);
+    } catch (...) {
+        if (timer != nullptr) {
+            CloseHandle(timer);
         }
-
-        const int intervalMs = std::clamp(intervalMs_.load(std::memory_order_acquire), 250, 60000);
-        if (timer == nullptr) {
-            Sleep(static_cast<DWORD>(intervalMs));
-            continue;
-        }
-
-        LARGE_INTEGER due{};
-        due.QuadPart = -static_cast<LONGLONG>(intervalMs) * 10000LL;  // relative
-        SetWaitableTimerEx(timer, &due, intervalMs, nullptr, nullptr, nullptr, 50);
-
-        HANDLE waitHandles[3];
-        DWORD waitCount = 0;
-        waitHandles[waitCount++] = timer;
-        if (stopEvent_ != nullptr) {
-            waitHandles[waitCount++] = stopEvent_;
-        }
-        if (wakeEvent_ != nullptr) {
-            waitHandles[waitCount++] = wakeEvent_;
-        }
-        const DWORD result = WaitForMultipleObjects(waitCount, waitHandles, FALSE, INFINITE);
-        if (result >= WAIT_OBJECT_0 && result < WAIT_OBJECT_0 + waitCount) {
-            const HANDLE signaled = waitHandles[result - WAIT_OBJECT_0];
-            if (signaled == stopEvent_ || stopRequested_.load(std::memory_order_acquire)) {
-                break;
-            }
-        } else if (result == WAIT_FAILED) {
-            Sleep(static_cast<DWORD>(intervalMs));
+        try {
+            details_.Sample(false);
+            network_.Sample(false);
+        } catch (...) {
         }
     }
-
-    if (timer != nullptr) {
-        CloseHandle(timer);
-    }
-    // Close the PDH query and uninitialize COM on the thread that opened it.
-    details_.Sample(false);
-    network_.Sample(false);
 }
 
 Snapshot Sampler::TakeSample(State& state, bool resetBaselines) {

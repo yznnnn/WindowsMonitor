@@ -19,9 +19,11 @@ struct TemperatureState {
     std::vector<TemperatureReading> readings;
 };
 
-// Optional client for WindowsMonitor.SensorHost.exe. The helper is a separate
-// process so that the main UI never needs elevated privileges. It can run
-// without elevation for GPU sensors, or be restarted with UAC for CPU sensors.
+// Optional client for WindowsMonitor.SensorHost.exe. The main executable runs
+// elevated (requireAdministrator); the helper lives in a separate process to
+// isolate the LibreHardwareMonitor / .NET driver surface from the UI process.
+// In non-elevated contexts (such as wm_temp_probe) elevate=true starts the
+// helper through UAC via ShellExecuteEx.
 class TemperatureClient {
 public:
     TemperatureClient() = default;
@@ -43,6 +45,7 @@ private:
 
     HANDLE pipe_ = nullptr;
     HANDLE stopEvent_ = nullptr;
+    DWORD childPid_ = 0;
     std::thread thread_;
     std::atomic_bool running_{false};
     std::atomic_bool stopRequested_{false};

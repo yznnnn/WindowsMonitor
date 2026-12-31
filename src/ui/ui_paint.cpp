@@ -51,29 +51,66 @@ struct GdiTextOp {
 struct GdiTextPass {
     HDC dc = nullptr;
     float scale = 1.0f;
+    bool isMask = false;
+    // HFONTs are owned by a process-level cache so layout measurement and
+    // drawing share font objects without per-frame CreateFont/DeleteObject.
     std::vector<GdiTextOp> ops;
-    // HFONTs stay alive for the whole paint pass, so layout measurements and
-    // the final draw use exactly the same font objects.
-    std::map<std::tuple<std::wstring, int, int>, HFONT> fonts;
 };
 
 GdiTextPass* g_gdiText = nullptr;
 bool g_gdiTextClipSet = false;
 RECT g_gdiTextClip{};
 
+struct GdiFontCache {
+    std::mutex mutex;
+    std::map<std::tuple<std::wstring, int, int>, HFONT> fonts;
+    ~GdiFontCache() {
+        for (const auto& entry : fonts) {
+            if (entry.second != nullptr) {
+                DeleteObject(entry.second);
+            }
+        }
+    }
+};
+
+GdiFontCache& FontCache() {
+    static GdiFontCache cache;
+    return cache;
+}
+
+// Single cleanup path for both device and mask passes. Device DCs are borrowed
+// and restored via SaveDC/RestoreDC; mask DCs are owned and deleted. Never
+// mixes the two. Fonts live in the process cache and are not deleted here.
+void DestroyGdiPass(GdiTextPass* pass) {
+    if (pass == nullptr) {
+        return;
+    }
+    if (pass->dc != nullptr) {
+        if (pass->isMask) {
+            DeleteDC(pass->dc);
+        } else {
+            RestoreDC(pass->dc, -1);
+        }
+        pass->dc = nullptr;
+    }
+    delete pass;
+}
+
 HFONT GetGdiFont(GdiTextPass& pass, bool numberFamily, float logicalSize, bool bold) {
     const int px = std::max(1, static_cast<int>(std::lround(logicalSize * pass.scale)));
     const int weight = bold ? FW_BOLD : FW_NORMAL;
     const std::wstring face = numberFamily ? BrandNumberGdiFace() : BrandUiGdiFace();
     const auto key = std::make_tuple(face, px, weight);
-    const auto found = pass.fonts.find(key);
-    if (found != pass.fonts.end()) {
+    GdiFontCache& cache = FontCache();
+    const std::lock_guard<std::mutex> lock(cache.mutex);
+    const auto found = cache.fonts.find(key);
+    if (found != cache.fonts.end()) {
         return found->second;
     }
     HFONT font = CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                              DEFAULT_PITCH | FF_DONTCARE, face.c_str());
-    pass.fonts.emplace(key, font);
+    cache.fonts.emplace(key, font);
     return font;
 }
 
@@ -554,7 +591,7 @@ void DrawTextAt(Graphics& graphics, const std::wstring& text, Gdiplus::Font& fon
 }
 
 void BeginGdiTextPass(HDC dc, float deviceScale) {
-    FlushGdiTextPass();
+    CancelGdiTextPass();
     g_gdiTextClipSet = false;
     if (dc == nullptr || deviceScale <= 0.0f) {
         return;
@@ -564,6 +601,7 @@ void BeginGdiTextPass(HDC dc, float deviceScale) {
     }
     auto* pass = new GdiTextPass();
     pass->dc = dc;
+    pass->isMask = false;
     pass->scale = deviceScale;
     if (SaveDC(dc) == 0) {
         delete pass;
@@ -589,12 +627,27 @@ void ClearGdiTextPass() {
     }
 }
 
+void CancelGdiTextPass() {
+    GdiTextPass* pass = g_gdiText;
+    if (pass == nullptr) {
+        return;
+    }
+    g_gdiText = nullptr;
+    DestroyGdiPass(pass);
+}
+
 void FlushGdiTextPass() {
     GdiTextPass* pass = g_gdiText;
     if (pass == nullptr) {
         return;
     }
     g_gdiText = nullptr;
+    if (pass->isMask) {
+        // A mask pass handed to the wrong flush function is cleaned up without
+        // running device rendering (which would RestoreDC an unsaved DC).
+        DestroyGdiPass(pass);
+        return;
+    }
     HDC dc = pass->dc;
     for (const GdiTextOp& op : pass->ops) {
         HFONT font = GetGdiFont(*pass, op.numberFamily, op.logicalSize, op.bold);
@@ -618,17 +671,11 @@ void FlushGdiTextPass() {
                     static_cast<UINT>(op.text.size()), nullptr);
         SelectObject(dc, previous);
     }
-    RestoreDC(dc, -1);
-    for (const auto& entry : pass->fonts) {
-        if (entry.second != nullptr) {
-            DeleteObject(entry.second);
-        }
-    }
-    delete pass;
+    DestroyGdiPass(pass);
 }
 
 void BeginGdiMaskTextPass(float deviceScale) {
-    FlushGdiTextPass();
+    CancelGdiTextPass();
     g_gdiTextClipSet = false;
     if (deviceScale <= 0.0f || !BrandGdiFontsAvailable()) {
         return;
@@ -639,6 +686,7 @@ void BeginGdiMaskTextPass(float deviceScale) {
         delete pass;
         return;
     }
+    pass->isMask = true;
     pass->scale = deviceScale;
     SetBkMode(pass->dc, TRANSPARENT);
     SetTextAlign(pass->dc, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
@@ -651,19 +699,12 @@ void FlushGdiMaskTextPass(void* premultipliedArgbBits, int width, int height) {
         return;
     }
     g_gdiText = nullptr;
-    HDC dc = pass->dc;
-    if (premultipliedArgbBits == nullptr || width <= 0 || height <= 0 || dc == nullptr) {
-        for (const auto& entry : pass->fonts) {
-            if (entry.second != nullptr) {
-                DeleteObject(entry.second);
-            }
-        }
-        if (dc != nullptr) {
-            DeleteDC(dc);
-        }
-        delete pass;
+    if (!pass->isMask || premultipliedArgbBits == nullptr || width <= 0 || height <= 0 ||
+        pass->dc == nullptr) {
+        DestroyGdiPass(pass);
         return;
     }
+    HDC dc = pass->dc;
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = width;
@@ -673,9 +714,11 @@ void FlushGdiMaskTextPass(void* premultipliedArgbBits, int width, int height) {
     info.bmiHeader.biCompression = BI_RGB;
     void* maskBits = nullptr;
     HBITMAP mask = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &maskBits, nullptr, 0);
-    if (mask != nullptr && maskBits != nullptr) {
-        std::memset(maskBits, 0, static_cast<std::size_t>(width) * height * 4);
-        const HGDIOBJ previous = SelectObject(dc, mask);
+    HGDIOBJ previous = nullptr;
+    try {
+        if (mask != nullptr && maskBits != nullptr) {
+            std::memset(maskBits, 0, static_cast<std::size_t>(width) * height * 4);
+            previous = SelectObject(dc, mask);
         SetTextColor(dc, RGB(255, 255, 255));
         auto* pixels = static_cast<std::uint32_t*>(premultipliedArgbBits);
         auto* maskPixels = static_cast<const std::uint32_t*>(maskBits);
@@ -695,16 +738,20 @@ void FlushGdiMaskTextPass(void* premultipliedArgbBits, int width, int height) {
                 x -= extent.cx;
             }
             const int y = static_cast<int>(std::lround(op.deviceBaseline));
-            // Clear previous glyph coverage, render this run in white on black
-            // using ClearType, then treat max(R,G,B) as grayscale coverage.
-            PatBlt(dc, 0, 0, width, height, BLACKNESS);
-            ExtTextOutW(dc, x, y, 0, nullptr, op.text.c_str(),
-                        static_cast<UINT>(op.text.size()), nullptr);
-            GdiFlush();
             const int left = std::max(0, x - 4);
             const int right = std::min(width, x + static_cast<int>(extent.cx) + 4);
             const int top = std::max(0, y - static_cast<int>(extent.cy) - 2);
             const int bottom = std::min(height, y + static_cast<int>(extent.cy) + 2);
+            if (left >= right || top >= bottom) {
+                SelectObject(dc, oldFont);
+                continue;
+            }
+            // Clear only the glyph bounding box read below, then render in
+            // white on black using ClearType and composite max(R,G,B) coverage.
+            PatBlt(dc, left, top, right - left, bottom - top, BLACKNESS);
+            ExtTextOutW(dc, x, y, 0, nullptr, op.text.c_str(),
+                        static_cast<UINT>(op.text.size()), nullptr);
+            GdiFlush();
             const unsigned sr = op.color.GetR();
             const unsigned sg = op.color.GetG();
             const unsigned sb = op.color.GetB();
@@ -733,18 +780,17 @@ void FlushGdiMaskTextPass(void* premultipliedArgbBits, int width, int height) {
             }
             SelectObject(dc, oldFont);
         }
+    }
+    } catch (...) {
+        // Fall through to restore DC selection and release resources.
+    }
+    if (previous != nullptr) {
         SelectObject(dc, previous);
     }
     if (mask != nullptr) {
         DeleteObject(mask);
     }
-    DeleteDC(dc);
-    for (const auto& entry : pass->fonts) {
-        if (entry.second != nullptr) {
-            DeleteObject(entry.second);
-        }
-    }
-    delete pass;
+    DestroyGdiPass(pass);
 }
 
 std::wstring Ellipsize(Graphics& graphics, const std::wstring& text, Gdiplus::Font& font,

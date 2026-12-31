@@ -23,7 +23,7 @@ public:
     Sampler(const Sampler&) = delete;
     Sampler& operator=(const Sampler&) = delete;
 
-    void Start();
+    bool Start();
     void Stop();
 
     void SetUserPaused(bool paused);

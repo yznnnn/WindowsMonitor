@@ -17,6 +17,7 @@ target_link_libraries(WindowsMonitor PRIVATE
   advapi32
   psapi
   wtsapi32
+  dbghelp
   taskschd
   oleaut32
   uuid

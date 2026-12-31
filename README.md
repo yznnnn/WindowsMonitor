@@ -176,7 +176,7 @@ docs/                 架构设计、数据校准报告、版本与发布流程
 - 任务栏监控条为每个 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 维护一个无激活的透明子窗口，不占用任务栏按钮；主任务栏按 `TrayNotifyWnd` 定位，Windows 11 的副任务栏没有该窗口时按 88 逻辑像素的时钟区域回退定位。
 - 温度使用独立的可选 `SensorHost.exe`，由 .NET Framework C# 编译，使用 LibreHardwareMonitorLib 0.9.6；CPU 温度通过单独安装的 PawnIO 2.2.0 签名驱动读取，未安装 PawnIO 时只显示 GPU 温度。当前未使用 NativeAOT（本机没有 .NET SDK/MSVC 链接器）。主程序把辅助进程和 12 个依赖 DLL 作为 RCDATA 内嵌，按载荷哈希解包到 `%LOCALAPPDATA%`；温度辅助进程由已提升的主程序启动并继承管理员令牌；温度功能仍依赖系统 .NET Framework 4.8。
 
-详见 [docs/design.md](docs/design.md)。
+详见 [docs/design.md](docs/design.md)。工程审查整改与后台低占用、稳定性优化方向见 [docs/optimization.md](docs/optimization.md)。
 
 ## 数据校准
 

@@ -4,8 +4,11 @@
 #include "wm_version.h"
 
 #include <windows.h>
+#include <dbghelp.h>
 #include <shellapi.h>
+#include <shlobj.h>
 
+#include <algorithm>
 #include <string>
 
 namespace {
@@ -60,9 +63,81 @@ void WriteStandardOutput(const std::wstring& text) {
     }
 }
 
+void PruneCrashDumps(const std::wstring& directory) {
+    constexpr std::size_t kMaxKeptDumps = 3;
+    struct DumpEntry {
+        unsigned long long timestamp = 0;
+        wchar_t name[MAX_PATH]{};
+    };
+    DumpEntry entries[128]{};
+    std::size_t count = 0;
+
+    const std::wstring pattern = directory + L"\\*.dmp";
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW(pattern.c_str(), &data);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && count < 128) {
+                DumpEntry& entry = entries[count++];
+                entry.timestamp =
+                    (static_cast<unsigned long long>(data.ftCreationTime.dwHighDateTime) << 32) |
+                    data.ftCreationTime.dwLowDateTime;
+                lstrcpynW(entry.name, data.cFileName, MAX_PATH);
+            }
+        } while (FindNextFileW(find, &data) != FALSE);
+        FindClose(find);
+    }
+
+    std::sort(entries, entries + count,
+              [](const DumpEntry& a, const DumpEntry& b) {
+                  return a.timestamp > b.timestamp;
+              });
+    for (std::size_t i = kMaxKeptDumps; i < count; ++i) {
+        const std::wstring path = directory + L"\\" + entries[i].name;
+        DeleteFileW(path.c_str());
+    }
+}
+
+LONG CALLBACK CrashExceptionFilter(EXCEPTION_POINTERS* exceptionInfo) {
+    try {
+        wchar_t localAppData[MAX_PATH]{};
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT,
+                                      localAppData))) {
+            const std::wstring directory =
+                std::wstring(localAppData) + L"\\WindowsMonitor\\crash";
+            SHCreateDirectoryExW(nullptr, directory.c_str(), nullptr);
+
+            SYSTEMTIME now{};
+            GetLocalTime(&now);
+            wchar_t fileName[128]{};
+            wsprintfW(fileName, L"\\WindowsMonitor-%04u%02u%02u-%02u%02u%02u-%lu.dmp",
+                      now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+                      static_cast<unsigned long>(GetCurrentProcessId()));
+            const std::wstring dumpPath = directory + fileName;
+
+            HANDLE file = CreateFileW(dumpPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file != INVALID_HANDLE_VALUE) {
+                MINIDUMP_EXCEPTION_INFORMATION mei{};
+                mei.ThreadId = GetCurrentThreadId();
+                mei.ExceptionPointers = exceptionInfo;
+                mei.ClientPointers = FALSE;
+                MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
+                                  MiniDumpNormal, &mei, nullptr, nullptr);
+                CloseHandle(file);
+            }
+            PruneCrashDumps(directory);
+        }
+    } catch (...) {
+        // Never throw out of an unhandled-exception filter.
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 }  // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
+    SetUnhandledExceptionFilter(&CrashExceptionFilter);
     std::wstring argument;
     if (GetSingleCommandLineArgument(argument)) {
         if (argument == L"--version") {

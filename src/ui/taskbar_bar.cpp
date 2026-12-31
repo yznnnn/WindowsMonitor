@@ -67,6 +67,10 @@ int RectHeight(const RECT& rect) {
     return static_cast<int>(rect.bottom - rect.top);
 }
 
+struct MaskPassGuard {
+    ~MaskPassGuard() { paint::CancelGdiTextPass(); }
+};
+
 void DrawValuePercent(Graphics& graphics, Font& valueFont, Font& percentFont, float rightX,
                       float baseline, int amount, const Color& color) {
     const std::wstring number = std::to_wstring(amount);
@@ -437,7 +441,7 @@ void TaskbarBar::SyncBars() {
             continue;
         }
         // Create hidden as a top-level layered window, then reparent into the
-        // Explorer taskbar. See Win32-Handoff.md for the layered-child reason.
+        // Explorer taskbar. See docs/design.md for the taskbar window approach.
         HWND window = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, kClassName, L"", WS_POPUP, 0, 0,
             1, 1, nullptr, nullptr, instance_, this);
@@ -719,6 +723,7 @@ void TaskbarBar::PaintBar(HWND window, HDC targetDc) {
                     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
                     graphics.SetPageUnit(UnitPixel);
                     paint::BeginGdiMaskTextPass(static_cast<float>(bar->dpi) / 96.0f);
+                    MaskPassGuard maskGuard;
                     DrawContent(graphics, width, height, bar->horizontal, paused_, bar->dpi,
                                 snapshot_, *history_, settings_, hardware_, lightTheme_, true);
                     graphics.Flush();
@@ -777,6 +782,7 @@ void PaintTaskbarForPreview(Gdiplus::Graphics& graphics, int pixelWidth, int pix
         preview.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
         preview.SetPageUnit(UnitPixel);
         paint::BeginGdiMaskTextPass(static_cast<float>(dpi) / 96.0f);
+        MaskPassGuard maskGuard;
         DrawContent(preview, pixelWidth, pixelHeight, true, paused, dpi, snapshot, history,
                     settings, hardware, lightTheme, true);
         preview.Flush();

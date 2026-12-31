@@ -1,5 +1,7 @@
 #include "ui/ui_fonts.h"
 
+#include "core/secure_storage.h"
+
 #include <windows.h>
 
 #include <memory>
@@ -77,49 +79,43 @@ bool EnsureFontFile(int resourceId, const std::wstring& path) {
     if (!GetResourceData(resourceId, data, size)) {
         return false;
     }
-    WIN32_FILE_ATTRIBUTE_DATA existing{};
-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &existing) != FALSE &&
-        existing.nFileSizeHigh == 0 && existing.nFileSizeLow == size) {
-        return true;
+    // Never trust size-only matches in a user profile directory: font parsing
+    // runs inside the elevated process and must see the exact embedded bytes.
+    if (secure::FileMatchesBytes(path, data, size)) {
+        return secure::ApplyAdminOnlyFileAcl(path);
     }
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    DWORD written = 0;
-    const BOOL ok = WriteFile(file, data, size, &written, nullptr);
-    CloseHandle(file);
-    return ok != FALSE && written == size;
+    return secure::WriteFileAtomically(path, data, size) &&
+           secure::ApplyAdminOnlyFileAcl(path) && secure::FileMatchesBytes(path, data, size);
 }
 
 std::wstring PrepareFontDirectory() {
-    std::vector<std::wstring> roots;
+    // Only the per-user LocalAppData cache is used; shared fixed-name %TEMP%
+    // directories are never trusted for loading fonts into an admin process.
     const std::wstring localAppData = EnvironmentValue(L"LOCALAPPDATA");
-    if (!localAppData.empty()) {
-        const std::wstring appDirectory = JoinPath(localAppData, L"WindowsMonitor");
-        CreateDirectoryW(appDirectory.c_str(), nullptr);
-        roots.push_back(JoinPath(appDirectory, L"fonts"));
+    if (localAppData.empty()) {
+        return {};
     }
-    const std::wstring temp = EnvironmentValue(L"TEMP");
-    if (!temp.empty()) {
-        roots.push_back(JoinPath(temp, L"WindowsMonitor-fonts"));
-    }
-    for (const std::wstring& directory : roots) {
-        CreateDirectoryW(directory.c_str(), nullptr);
-        bool ready = true;
+    const std::wstring directory =
+        JoinPath(JoinPath(localAppData, L"WindowsMonitor"), L"fonts");
+    CreateDirectoryW(directory.c_str(), nullptr);
+
+    auto writeFonts = [&]() {
         for (const FontAsset& asset : kFontAssets) {
-            const std::wstring path = JoinPath(directory, asset.fileName);
-            if (!EnsureFontFile(asset.resourceId, path)) {
-                ready = false;
-                break;
+            if (!EnsureFontFile(asset.resourceId, JoinPath(directory, asset.fileName))) {
+                return false;
             }
         }
-        if (ready) {
-            return directory;
-        }
+        return true;
+    };
+
+    bool ready = writeFonts();
+    if (!ready && secure::GrantCurrentUserDirectoryRepairRights(directory)) {
+        ready = writeFonts();
     }
-    return {};
+    if (!ready || !secure::EnsureSecureDirectory(directory, nullptr)) {
+        return {};
+    }
+    return directory;
 }
 
 std::unique_ptr<Gdiplus::FontFamily> MakeFamily(const wchar_t* name,

@@ -473,9 +473,14 @@ bool HardwareInventory::Start() {
     std::shared_ptr<State> state = state_;
     try {
         std::thread worker([state = std::move(state)] {
-            HardwareInfo info = CollectHardwareInfo();
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->info.emplace(std::move(info));
+            try {
+                HardwareInfo info = CollectHardwareInfo();
+                std::lock_guard<std::mutex> lock(state->mutex);
+                state->info.emplace(std::move(info));
+            } catch (...) {
+                // Leave state->info empty so views show unavailable instead of
+                // letting an exception escape the detached thread and terminate.
+            }
         });
         // Deliberately detached: WMI has no reliable cancellation and a local
         // provider can block indefinitely. The worker owns a shared State, so

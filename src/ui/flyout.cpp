@@ -780,43 +780,52 @@ void Flyout::Paint(HDC dc) {
     HDC textDc = backDc != nullptr ? backDc : dc;
 
     Gdiplus::Bitmap bitmap(pixelWidth, pixelHeight, PixelFormat32bppPARGB);
-    Gdiplus::Graphics graphics(&bitmap);
-    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-    graphics.SetPageUnit(Gdiplus::UnitPixel);
     const float scale = static_cast<float>(dpi_) / 96.0f;
-    graphics.ScaleTransform(scale, scale);
 
     // The opaque flyout draws all text with native GDI ClearType. GDI+ text
     // aliasing looked thin and fuzzy at non-integer DPI scales. Text operations
     // are collected while shapes render, then flushed into the same off-screen
     // buffer before a single BitBlt to the window.
     paint::BeginGdiTextPass(textDc, scale);
+    struct TextPassGuard {
+        ~TextPassGuard() { paint::CancelGdiTextPass(); }
+    } textPassGuard;
 
-    if (page_ == FlyoutPage::Network) {
-        networkScroll_ = std::clamp(networkScroll_, 0.0f, NetworkMaximumScroll(snapshot_));
+    {
+        // GDI+ requires its Graphics object to be flushed and destroyed before
+        // the bitmap is drawn as a source into backDc below.
+        Gdiplus::Graphics graphics(&bitmap);
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+        graphics.SetPageUnit(Gdiplus::UnitPixel);
+        graphics.ScaleTransform(scale, scale);
+
+        if (page_ == FlyoutPage::Network) {
+            networkScroll_ =
+                std::clamp(networkScroll_, 0.0f, NetworkMaximumScroll(snapshot_));
+        }
+        static const SampleHistory kEmptyHistory;
+        const FlyoutRenderInput input{graphics,
+                                      pixelWidth,
+                                      pixelHeight,
+                                      scale,
+                                      snapshot_,
+                                      history_ != nullptr ? *history_ : kEmptyHistory,
+                                      settings_,
+                                      hardware_,
+                                      page_,
+                                      detailGpu_,
+                                      gpuRowSlots_,
+                                      paused_,
+                                      lightTheme_,
+                                      GapThresholdSeconds(),
+                                      networkScroll_,
+                                      hoverCommand_,
+                                      hoverValue_,
+                                      &metricEditor_};
+        RenderFlyout(input, hitTargets_);
+        graphics.Flush();
     }
-    static const SampleHistory kEmptyHistory;
-    const FlyoutRenderInput input{graphics,
-                                  pixelWidth,
-                                  pixelHeight,
-                                  scale,
-                                  snapshot_,
-                                  history_ != nullptr ? *history_ : kEmptyHistory,
-                                  settings_,
-                                  hardware_,
-                                  page_,
-                                  detailGpu_,
-                                  gpuRowSlots_,
-                                  paused_,
-                                  lightTheme_,
-                                  GapThresholdSeconds(),
-                                  networkScroll_,
-                                  hoverCommand_,
-                                  hoverValue_,
-                                  &metricEditor_};
-    RenderFlyout(input, hitTargets_);
-
 
     if (backBitmap != nullptr) {
         {

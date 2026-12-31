@@ -73,6 +73,10 @@ void DrawTextAt(Gdiplus::Graphics& graphics, const std::wstring& text, Gdiplus::
 // opaque background.
 void BeginGdiTextPass(HDC dc, float deviceScale);
 void FlushGdiTextPass();
+// Ends whichever pass (device or mask) is currently active and discards its
+// queued operations without drawing them. Safe to call from RAII scope guards
+// on early-return or exception paths; a no-op when no pass is active.
+void CancelGdiTextPass();
 // Drops text queued in the current pass without ending it. Used when an
 // in-flyout overlay replaces the page: the opaque GDI+ layer is painted after
 // the underlying page, but queued native text is not drawn until flush.

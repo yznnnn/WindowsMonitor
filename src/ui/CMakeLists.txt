@@ -11,7 +11,7 @@ add_library(wm_ui STATIC
 # Presentation code may use the OS-neutral model and platform services, but
 # neither collectors nor App's process lifecycle.
 target_link_libraries(wm_ui PUBLIC wm_project_options wm_model wm_platform)
-target_link_libraries(wm_ui PRIVATE user32 gdi32 gdiplus shell32 ole32 oleaut32 uuid)
+target_link_libraries(wm_ui PRIVATE user32 gdi32 gdiplus shell32 ole32 oleaut32 uuid advapi32)
 
 wm_apply_compile_options(wm_ui STRICT)
 wm_enable_release_optimizations(wm_ui)

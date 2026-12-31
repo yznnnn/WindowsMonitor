@@ -25,7 +25,7 @@ add_library(wm_collectors STATIC
 )
 target_link_libraries(wm_collectors PUBLIC wm_model wm_project_options)
 target_link_libraries(wm_collectors PRIVATE
-  psapi pdh dxgi ole32 oleaut32 wbemuuid shell32 iphlpapi ws2_32 setupapi bcrypt
+  psapi pdh dxgi ole32 oleaut32 wbemuuid shell32 iphlpapi ws2_32 setupapi bcrypt advapi32
 )
 
 wm_apply_compile_options(wm_collectors STRICT)

@@ -3,7 +3,6 @@
 #include "platform/win32_utils.h"
 
 #include <windows.h>
-#include <lmcons.h>
 #include <objbase.h>
 #include <oleauto.h>
 #include <sddl.h>
@@ -92,22 +91,6 @@ VARIANT MakeStringVariant(const std::wstring& text) {
     return value;
 }
 
-std::wstring CurrentUserFullName() {
-    wchar_t user[UNLEN + 1]{};
-    DWORD userLength = static_cast<DWORD>(ARRAYSIZE(user));
-    if (GetUserNameW(user, &userLength) == FALSE) {
-        return {};
-    }
-
-    wchar_t domain[DNLEN + 1]{};
-    const DWORD domainLength =
-        GetEnvironmentVariableW(L"USERDOMAIN", domain, static_cast<DWORD>(ARRAYSIZE(domain)));
-    if (domainLength == 0 || domainLength >= ARRAYSIZE(domain)) {
-        return user;
-    }
-    return std::wstring(domain) + L"\\" + user;
-}
-
 std::wstring CurrentUserSidString() {
     HANDLE token = nullptr;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) == FALSE) {
@@ -139,14 +122,71 @@ std::wstring CurrentUserSidString() {
 }
 
 std::wstring BuildTaskSecurityDescriptor() {
-    // Only SYSTEM, Administrators and this user may modify the task. The task
-    // runs elevated, so an Everyone-writable task would be a privilege escalation.
+    // Only SYSTEM and Administrators may modify the task. Granting the user
+    // FA on a TASK_RUNLEVEL_HIGHEST task would let a non-elevated process edit
+    // IExecAction and bypass UAC. 0x1200A9 grants read/execute only.
     std::wstring sddl = L"D:(A;;FA;;;SY)(A;;FA;;;BA)";
     const std::wstring sid = CurrentUserSidString();
     if (!sid.empty()) {
-        sddl += L"(A;;FA;;;" + sid + L")";
+        sddl += L"(A;;0x1200A9;;;" + sid + L")";
     }
     return sddl;
+}
+
+bool AccountOrSidMatches(const std::wstring& value, const std::wstring& sidText) {
+    if (value.empty() || sidText.empty()) {
+        return false;
+    }
+    if (_wcsicmp(value.c_str(), sidText.c_str()) == 0) {
+        return true;
+    }
+
+    DWORD sidBytes = 0;
+    DWORD domainChars = 0;
+    SID_NAME_USE use = SidTypeInvalid;
+    LookupAccountNameW(nullptr, value.c_str(), nullptr, &sidBytes, nullptr, &domainChars, &use);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || sidBytes == 0) {
+        return false;
+    }
+    std::vector<unsigned char> sidBuffer(sidBytes);
+    std::vector<wchar_t> domainBuffer(domainChars > 0 ? domainChars : 1);
+    if (LookupAccountNameW(nullptr, value.c_str(), sidBuffer.data(), &sidBytes,
+                           domainBuffer.data(), &domainChars, &use) == FALSE) {
+        return false;
+    }
+
+    LPWSTR resolved = nullptr;
+    if (ConvertSidToStringSidW(reinterpret_cast<PSID>(sidBuffer.data()), &resolved) == FALSE ||
+        resolved == nullptr) {
+        return false;
+    }
+    const bool match = _wcsicmp(resolved, sidText.c_str()) == 0;
+    LocalFree(resolved);
+    return match;
+}
+
+bool TaskOwnedByCurrentUser(IRegisteredTask* task, const std::wstring& sid) {
+    if (task == nullptr || sid.empty()) {
+        return false;
+    }
+    ComPtr<ITaskDefinition> definition;
+    if (FAILED(task->get_Definition(definition.Put()))) {
+        return false;
+    }
+    ComPtr<IPrincipal> principal;
+    if (FAILED(definition->get_Principal(principal.Put()))) {
+        return false;
+    }
+    BSTR userId = nullptr;
+    if (FAILED(principal->get_UserId(&userId)) || userId == nullptr) {
+        if (userId != nullptr) {
+            SysFreeString(userId);
+        }
+        return false;
+    }
+    const bool match = AccountOrSidMatches(std::wstring(userId), sid);
+    SysFreeString(userId);
+    return match;
 }
 
 bool ConnectTaskService(ComPtr<ITaskService>& service, ComPtr<ITaskFolder>& folder) {
@@ -170,6 +210,11 @@ bool ConnectTaskService(ComPtr<ITaskService>& service, ComPtr<ITaskFolder>& fold
 }
 
 bool TaskActiveForCurrentExecutable(IRegisteredTask* task) {
+    const std::wstring sid = CurrentUserSidString();
+    if (!TaskOwnedByCurrentUser(task, sid)) {
+        return false;
+    }
+
     VARIANT_BOOL enabled = VARIANT_FALSE;
     if (FAILED(task->get_Enabled(&enabled)) || enabled != VARIANT_TRUE) {
         return false;
@@ -219,9 +264,17 @@ bool TaskActiveForCurrentExecutable(IRegisteredTask* task) {
 }
 
 bool CreateOrUpdateTask(ITaskService* service, ITaskFolder* folder) {
-    const std::wstring user = CurrentUserFullName();
+    const std::wstring user = CurrentUserSidString();
     const std::wstring modulePath = GetModulePath();
     if (user.empty() || modulePath.empty()) {
+        return false;
+    }
+
+    // Never silently overwrite another user's task under the shared name.
+    ComPtr<IRegisteredTask> existing;
+    Bstr taskNameBstr(kTaskName);
+    if (SUCCEEDED(folder->GetTask(taskNameBstr.get(), existing.Put())) &&
+        !TaskOwnedByCurrentUser(existing.Get(), user)) {
         return false;
     }
 
@@ -291,7 +344,9 @@ bool CreateOrUpdateTask(ITaskService* service, ITaskFolder* folder) {
         return false;
     }
     Bstr principalUser(user);
-    principal->put_UserId(principalUser.get());
+    if (FAILED(principal->put_UserId(principalUser.get()))) {
+        return false;
+    }
     principal->put_LogonType(TASK_LOGON_INTERACTIVE_TOKEN);
     principal->put_RunLevel(TASK_RUNLEVEL_HIGHEST);
 
@@ -300,7 +355,7 @@ bool CreateOrUpdateTask(ITaskService* service, ITaskFolder* folder) {
     VariantInit(&password);
     VARIANT sddlVariant = MakeStringVariant(BuildTaskSecurityDescriptor());
     ComPtr<IRegisteredTask> registered;
-    Bstr taskName(kTaskName);
+    Bstr taskName(taskNameBstr.get());
     const HRESULT registeredResult = folder->RegisterTaskDefinition(
         taskName.get(), definition.Get(), TASK_CREATE_OR_UPDATE, userVariant, password,
         TASK_LOGON_INTERACTIVE_TOKEN, sddlVariant, registered.Put());
@@ -362,9 +417,22 @@ bool SetAutostartEnabled(bool enabled) {
     if (enabled) {
         success = CreateOrUpdateTask(service.Get(), folder.Get());
     } else {
+        const std::wstring sid = CurrentUserSidString();
+        ComPtr<IRegisteredTask> existing;
         Bstr taskName(kTaskName);
-        const HRESULT removed = folder->DeleteTask(taskName.get(), 0);
-        success = SUCCEEDED(removed) || removed == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+        const HRESULT found = folder->GetTask(taskName.get(), existing.Put());
+        if (found == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
+            success = true;
+        } else if (SUCCEEDED(found)) {
+            if (TaskOwnedByCurrentUser(existing.Get(), sid)) {
+                const HRESULT removed = folder->DeleteTask(taskName.get(), 0);
+                success = SUCCEEDED(removed) ||
+                          removed == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+            } else {
+                // Another user's task is not this user's autostart entry.
+                success = true;
+            }
+        }
     }
 
     if (success) {

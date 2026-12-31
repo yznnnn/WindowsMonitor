@@ -1,18 +1,27 @@
 #include "core/temperature_client.h"
 
+#include "core/secure_storage.h"
 #include "core/temperature_payload.h"
 
+#include <bcrypt.h>
+#include <sddl.h>
 #include <shellapi.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cwchar>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 namespace wm {
 namespace {
+
+constexpr std::size_t kMaxPendingLineBytes = 16 * 1024;
+constexpr double kMinPlausibleTemperatureC = -50.0;
+constexpr double kMaxPlausibleTemperatureC = 150.0;
 
 std::wstring WidenUtf8(const std::string& text) {
     if (text.empty()) {
@@ -44,6 +53,18 @@ std::vector<std::string> SplitTabs(const std::string& line) {
     return fields;
 }
 
+struct EventHandle {
+    HANDLE value = nullptr;
+    EventHandle() : value(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+    ~EventHandle() {
+        if (value != nullptr) {
+            CloseHandle(value);
+        }
+    }
+    EventHandle(const EventHandle&) = delete;
+    EventHandle& operator=(const EventHandle&) = delete;
+};
+
 }  // namespace
 
 TemperatureClient::~TemperatureClient() {
@@ -63,6 +84,15 @@ bool TemperatureClient::Start(bool elevate) {
     if (thread_.joinable()) {
         Stop();
     }
+    if (pipe_ != nullptr) {
+        CloseHandle(pipe_);
+        pipe_ = nullptr;
+    }
+    if (stopEvent_ != nullptr) {
+        CloseHandle(stopEvent_);
+        stopEvent_ = nullptr;
+    }
+    childPid_ = 0;
 
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
@@ -79,7 +109,6 @@ bool TemperatureClient::Start(bool elevate) {
         return false;
     }
 
-    stopRequested_.store(false, std::memory_order_release);
     stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (stopEvent_ == nullptr) {
         std::lock_guard<std::mutex> lock(stateMutex_);
@@ -87,18 +116,44 @@ bool TemperatureClient::Start(bool elevate) {
         return false;
     }
 
+    unsigned int randomId = 0;
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&randomId), sizeof(randomId),
+                       BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+        randomId = static_cast<unsigned int>(GetTickCount64());
+    }
     static std::atomic<std::uint32_t> sequence{0};
-    const std::uint32_t id = sequence.fetch_add(1, std::memory_order_relaxed);
+    const std::uint32_t seq = sequence.fetch_add(1, std::memory_order_relaxed);
     wchar_t shortName[128]{};
-    swprintf_s(shortName, _countof(shortName), L"WindowsMonitor.SensorHost.%lu.%lu",
-               static_cast<unsigned long>(GetCurrentProcessId()),
-               static_cast<unsigned long>(id));
+    swprintf_s(shortName, _countof(shortName), L"WindowsMonitor.SensorHost.%lu.%08x.%lu",
+               static_cast<unsigned long>(GetCurrentProcessId()), randomId,
+               static_cast<unsigned long>(seq));
     const std::wstring pipeName = std::wstring(L"\\\\.\\pipe\\") + shortName;
 
+    // Restrict pipe DACL to SYSTEM, Administrators and this user (GRGW), and
+    // reject remote SMB clients outright.
+    SECURITY_ATTRIBUTES pipeSa{};
+    PSECURITY_DESCRIPTOR pipeSd = nullptr;
+    std::wstring pipeSddl = L"D:P(A;;FA;;;SY)(A;;FA;;;BA)";
+    const std::wstring userSid = secure::CurrentUserSidString();
+    if (!userSid.empty()) {
+        pipeSddl += L"(A;;GRGW;;;" + userSid + L")";
+    }
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(pipeSddl.c_str(), SDDL_REVISION_1,
+                                                              &pipeSd, nullptr) != FALSE &&
+        pipeSd != nullptr) {
+        pipeSa.nLength = sizeof(pipeSa);
+        pipeSa.lpSecurityDescriptor = pipeSd;
+        pipeSa.bInheritHandle = FALSE;
+    }
+
     pipe_ = CreateNamedPipeW(pipeName.c_str(),
-                             PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+                             PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED |
+                                 PIPE_REJECT_REMOTE_CLIENTS,
                              PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 0, 4096, 0,
-                             nullptr);
+                             pipeSa.lpSecurityDescriptor != nullptr ? &pipeSa : nullptr);
+    if (pipeSd != nullptr) {
+        LocalFree(pipeSd);
+    }
     if (pipe_ == INVALID_HANDLE_VALUE || pipe_ == nullptr) {
         pipe_ = nullptr;
         CloseHandle(stopEvent_);
@@ -108,9 +163,8 @@ bool TemperatureClient::Start(bool elevate) {
         return false;
     }
 
-    running_.store(true, std::memory_order_release);
-    thread_ = std::thread(&TemperatureClient::ReaderLoop, this);
-
+    // Launch the child before spawning the reader thread so childPid_ is
+    // immutable and race-free when the client PID is verified after connect.
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof(info);
     info.fMask = SEE_MASK_NOCLOSEPROCESS;
@@ -123,7 +177,10 @@ bool TemperatureClient::Start(bool elevate) {
         if (info.hProcess != nullptr) {
             CloseHandle(info.hProcess);
         }
-        Stop();
+        CloseHandle(pipe_);
+        pipe_ = nullptr;
+        CloseHandle(stopEvent_);
+        stopEvent_ = nullptr;
         std::lock_guard<std::mutex> lock(stateMutex_);
         if (error == ERROR_CANCELLED) {
             state_.status = L"温度监控需要管理员授权（已取消）";
@@ -137,8 +194,36 @@ bool TemperatureClient::Start(bool elevate) {
         }
         return false;
     }
+
+    childPid_ = info.hProcess != nullptr ? GetProcessId(info.hProcess) : 0;
     if (info.hProcess != nullptr) {
         CloseHandle(info.hProcess);
+    }
+    if (childPid_ == 0) {
+        CloseHandle(pipe_);
+        pipe_ = nullptr;
+        CloseHandle(stopEvent_);
+        stopEvent_ = nullptr;
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        state_.status = L"无法获取温度辅助进程标识";
+        return false;
+    }
+
+    stopRequested_.store(false, std::memory_order_release);
+    running_.store(true, std::memory_order_release);
+    try {
+        thread_ = std::thread(&TemperatureClient::ReaderLoop, this);
+    } catch (const std::system_error&) {
+        running_.store(false, std::memory_order_release);
+        stopRequested_.store(false, std::memory_order_release);
+        childPid_ = 0;
+        CloseHandle(pipe_);
+        pipe_ = nullptr;
+        CloseHandle(stopEvent_);
+        stopEvent_ = nullptr;
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        state_.status = L"无法启动温度通信线程";
+        return false;
     }
     return true;
 }
@@ -148,137 +233,184 @@ void TemperatureClient::Stop() {
     if (stopEvent_ != nullptr) {
         SetEvent(stopEvent_);
     }
+    if (pipe_ != nullptr) {
+        CancelIoEx(pipe_, nullptr);
+    }
     if (thread_.joinable()) {
         thread_.join();
+    }
+    // pipe_ has a single close site: after the reader thread has been joined.
+    if (pipe_ != nullptr) {
+        CloseHandle(pipe_);
+        pipe_ = nullptr;
     }
     if (stopEvent_ != nullptr) {
         CloseHandle(stopEvent_);
         stopEvent_ = nullptr;
     }
-    if (pipe_ != nullptr) {
-        CloseHandle(pipe_);
-        pipe_ = nullptr;
-    }
+    childPid_ = 0;
     running_.store(false, std::memory_order_release);
     stopRequested_.store(false, std::memory_order_release);
-    std::lock_guard<std::mutex> lock(stateMutex_);
-    state_.connected = false;
-    state_.elevated = false;
-    state_.status = L"温度监控未启用";
-    state_.readings.clear();
-    pending_.clear();
-}
-
-void TemperatureClient::ReaderLoop() {
-    HANDLE connectEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (connectEvent == nullptr) {
-        running_.store(false, std::memory_order_release);
-        return;
-    }
-
-    OVERLAPPED connectOverlapped{};
-    connectOverlapped.hEvent = connectEvent;
-    BOOL connected = ConnectNamedPipe(pipe_, &connectOverlapped);
-    DWORD connectError = GetLastError();
-    bool ok = connected != FALSE || connectError == ERROR_PIPE_CONNECTED;
-    if (!ok && connectError == ERROR_IO_PENDING) {
-        HANDLE waits[2] = {connectEvent, stopEvent_};
-        const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-        if (wait == WAIT_OBJECT_0 + 1) {
-            CancelIoEx(pipe_, &connectOverlapped);
-            CloseHandle(connectEvent);
-            if (pipe_ != nullptr) {
-                CloseHandle(pipe_);
-                pipe_ = nullptr;
-            }
-            running_.store(false, std::memory_order_release);
-            return;
-        }
-        DWORD transferred = 0;
-        ok = GetOverlappedResult(pipe_, &connectOverlapped, &transferred, FALSE) != FALSE;
-    }
-    CloseHandle(connectEvent);
-
-    if (!ok) {
-        {
-            std::lock_guard<std::mutex> lock(stateMutex_);
-            state_.connected = false;
-            state_.status = L"无法连接温度辅助进程（可能需要管理员权限）";
-            state_.readings.clear();
-        }
-        if (pipe_ != nullptr) {
-            CloseHandle(pipe_);
-            pipe_ = nullptr;
-        }
-        running_.store(false, std::memory_order_release);
-        return;
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(stateMutex_);
-        state_.connected = true;
-        state_.status = L"温度辅助进程已连接";
-        state_.readings.clear();
-        pending_.clear();
-    }
-
-    std::string pendingText;
-    while (!stopRequested_.load(std::memory_order_acquire)) {
-        HANDLE readEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (readEvent == nullptr) {
-            break;
-        }
-        OVERLAPPED readOverlapped{};
-        readOverlapped.hEvent = readEvent;
-        char buffer[4096];
-        DWORD bytesRead = 0;
-        const BOOL read = ReadFile(pipe_, buffer, sizeof(buffer), &bytesRead, &readOverlapped);
-        const DWORD readError = GetLastError();
-        bool success = read != FALSE;
-        if (!success && readError == ERROR_IO_PENDING) {
-            HANDLE waits[2] = {readEvent, stopEvent_};
-            const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-            if (wait == WAIT_OBJECT_0 + 1) {
-                CancelIoEx(pipe_, &readOverlapped);
-                CloseHandle(readEvent);
-                break;
-            }
-            success = GetOverlappedResult(pipe_, &readOverlapped, &bytesRead, FALSE) != FALSE;
-        }
-        CloseHandle(readEvent);
-        if (!success || bytesRead == 0) {
-            break;
-        }
-
-        pendingText.append(buffer, bytesRead);
-        for (;;) {
-            const std::size_t newline = pendingText.find('\n');
-            if (newline == std::string::npos) {
-                break;
-            }
-            std::string line = pendingText.substr(0, newline);
-            pendingText.erase(0, newline + 1);
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
-            }
-            ProcessLine(line);
-        }
-    }
-
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         state_.connected = false;
-        state_.status = stopRequested_.load(std::memory_order_acquire)
-                            ? L"温度监控未启用"
-                            : L"温度辅助进程已退出";
+        state_.elevated = false;
+        state_.status = L"温度监控未启用";
         state_.readings.clear();
         pending_.clear();
     }
-    if (pipe_ != nullptr) {
-        CloseHandle(pipe_);
-        pipe_ = nullptr;
+}
+
+void TemperatureClient::ReaderLoop() {
+    std::wstring finalStatus;
+    bool normalStop = false;
+
+    auto finish = [&]() {
+        running_.store(false, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        state_.connected = false;
+        state_.status = finalStatus;
+        state_.readings.clear();
+        pending_.clear();
+    };
+
+    try {
+        EventHandle connectEvent;
+        if (connectEvent.value == nullptr) {
+            finalStatus = L"温度通信初始化失败";
+            finish();
+            return;
+        }
+
+        OVERLAPPED connectOverlapped{};
+        connectOverlapped.hEvent = connectEvent.value;
+        BOOL connected = ConnectNamedPipe(pipe_, &connectOverlapped);
+        DWORD connectError = GetLastError();
+        bool ok = connected != FALSE || connectError == ERROR_PIPE_CONNECTED;
+        if (!ok && connectError == ERROR_IO_PENDING) {
+            HANDLE waits[2] = {connectEvent.value, stopEvent_};
+            const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+            if (wait != WAIT_OBJECT_0) {
+                CancelIoEx(pipe_, &connectOverlapped);
+                DWORD ignoredBytes = 0;
+                GetOverlappedResult(pipe_, &connectOverlapped, &ignoredBytes, TRUE);
+                normalStop = stopRequested_.load(std::memory_order_acquire);
+                finalStatus = normalStop ? L"温度监控未启用" : L"无法连接温度辅助进程";
+                DisconnectNamedPipe(pipe_);
+                finish();
+                return;
+            }
+            DWORD transferred = 0;
+            ok = GetOverlappedResult(pipe_, &connectOverlapped, &transferred, FALSE) != FALSE;
+        }
+        connectOverlapped.hEvent = nullptr;
+
+        if (!ok) {
+            normalStop = stopRequested_.load(std::memory_order_acquire);
+            finalStatus = normalStop ? L"温度监控未启用"
+                                     : L"无法连接温度辅助进程（可能需要管理员权限）";
+            DisconnectNamedPipe(pipe_);
+            finish();
+            return;
+        }
+
+        ULONG clientPid = 0;
+        if (childPid_ == 0 || GetNamedPipeClientProcessId(pipe_, &clientPid) == FALSE ||
+            clientPid != childPid_) {
+            finalStatus = L"温度辅助进程连接身份校验失败";
+            DisconnectNamedPipe(pipe_);
+            finish();
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            state_.connected = true;
+            state_.status = L"温度辅助进程已连接";
+            state_.readings.clear();
+            pending_.clear();
+        }
+
+        bool protocolError = false;
+        std::string pendingText;
+        while (!stopRequested_.load(std::memory_order_acquire)) {
+            EventHandle readEvent;
+            if (readEvent.value == nullptr) {
+                protocolError = true;
+                break;
+            }
+            OVERLAPPED readOverlapped{};
+            readOverlapped.hEvent = readEvent.value;
+            char buffer[4096];
+            DWORD bytesRead = 0;
+            const BOOL read = ReadFile(pipe_, buffer, sizeof(buffer), &bytesRead, &readOverlapped);
+            const DWORD readError = GetLastError();
+            bool success = read != FALSE;
+            if (!success && readError == ERROR_IO_PENDING) {
+                HANDLE waits[2] = {readEvent.value, stopEvent_};
+                const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                if (wait != WAIT_OBJECT_0) {
+                    CancelIoEx(pipe_, &readOverlapped);
+                    DWORD ignoredBytes = 0;
+                    GetOverlappedResult(pipe_, &readOverlapped, &ignoredBytes, TRUE);
+                    success = false;
+                } else {
+                    success = GetOverlappedResult(pipe_, &readOverlapped, &bytesRead, FALSE) != FALSE;
+                }
+            }
+            if (!success || bytesRead == 0) {
+                break;
+            }
+
+            pendingText.append(buffer, bytesRead);
+            std::size_t consumed = 0;
+            for (;;) {
+                const std::size_t newline = pendingText.find('\n', consumed);
+                if (newline == std::string::npos) {
+                    break;
+                }
+                if (newline - consumed > kMaxPendingLineBytes) {
+                    protocolError = true;
+                    break;
+                }
+                std::string line = pendingText.substr(consumed, newline - consumed);
+                consumed = newline + 1;
+                if (!line.empty() && line.back() == '\r') {
+                    line.pop_back();
+                }
+                ProcessLine(line);
+            }
+            if (protocolError) {
+                break;
+            }
+            if (consumed > 0) {
+                pendingText.erase(0, consumed);
+            }
+            if (pendingText.size() > kMaxPendingLineBytes) {
+                protocolError = true;
+                break;
+            }
+        }
+
+        normalStop = stopRequested_.load(std::memory_order_acquire);
+        if (protocolError) {
+            finalStatus = L"温度辅助进程数据格式异常";
+        } else {
+            finalStatus = normalStop ? L"温度监控未启用" : L"温度辅助进程已退出";
+        }
+    } catch (...) {
+        // Never let an exception escape a std::thread entry point.
+        finalStatus = L"温度数据解析异常";
+        normalStop = stopRequested_.load(std::memory_order_acquire);
+        if (normalStop) {
+            finalStatus = L"温度监控未启用";
+        }
     }
-    running_.store(false, std::memory_order_release);
+
+    if (pipe_ != nullptr) {
+        DisconnectNamedPipe(pipe_);
+    }
+    finish();
 }
 
 void TemperatureClient::ProcessLine(const std::string& line) {
@@ -310,7 +442,8 @@ void TemperatureClient::ProcessLine(const std::string& line) {
     if (fields[0] == "temp" && fields.size() >= 5) {
         char* end = nullptr;
         const double value = std::strtod(fields[4].c_str(), &end);
-        if (end == fields[4].c_str()) {
+        if (end == fields[4].c_str() || *end != '\0' || !std::isfinite(value) ||
+            value < kMinPlausibleTemperatureC || value > kMaxPlausibleTemperatureC) {
             return;
         }
         TemperatureReading reading;

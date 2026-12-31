@@ -1,5 +1,6 @@
 #include "ui/flyout.h"
 
+#include "core/vnt_profile.h"
 #include "ui/flyout_render.h"
 #include "ui/ui_actions.h"
 #include "ui/ui_paint.h"
@@ -96,8 +97,11 @@ double Flyout::GapThresholdSeconds() const {
 }
 
 int Flyout::ComputeLogicalHeight() const {
-    return static_cast<int>(std::lround(
-        FlyoutPanelHeight(snapshot_, hardware_, page_, detailGpu_, gpuRowSlots_)));
+    float height = FlyoutPanelHeight(snapshot_, hardware_, vnt_, page_, detailGpu_, gpuRowSlots_);
+    if (page_ == FlyoutPage::Vnt && vntEditor_.active) {
+        height = std::max(height, kDetailMaxHeight);
+    }
+    return static_cast<int>(std::lround(height));
 }
 
 void Flyout::ApplyLayout(bool reposition) {
@@ -122,8 +126,8 @@ void Flyout::ApplyLayout(bool reposition) {
 }
 
 void Flyout::Show(const Snapshot& snapshot, bool paused, const SampleHistory& history,
-                  const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme,
-                  const RECT& anchor, bool anchorValid) {
+                  const UiSettings& settings, const HardwareInfo* hardware, const VntSnapshot* vnt,
+                  bool lightTheme, const RECT& anchor, bool anchorValid) {
     if (!EnsureCreated()) {
         return;
     }
@@ -132,14 +136,16 @@ void Flyout::Show(const Snapshot& snapshot, bool paused, const SampleHistory& hi
     history_ = &history;
     settings_ = settings;
     hardware_ = hardware;
+    vnt_ = vnt;
     lightTheme_ = lightTheme;
     anchor_ = anchor;
     anchorValid_ = anchorValid;
     page_ = FlyoutPage::Main;
     backStack_.clear();
     detailGpu_ = 0;
-    networkScroll_ = 0.0f;
+    contentScroll_ = 0.0f;
     metricEditor_ = {};
+    vntEditor_ = {};
     gpuRowSlots_ = std::max<std::size_t>(1, snapshot.gpus.size());
     ResetHover();
 
@@ -154,6 +160,7 @@ void Flyout::Show(const Snapshot& snapshot, bool paused, const SampleHistory& hi
     }
     ShowWindow(window_, SW_SHOWNORMAL);
     SetForegroundWindow(window_);
+    UpdateVntWatch();
     InvalidateRect(window_, nullptr, FALSE);
     UpdateWindow(window_);
 }
@@ -162,32 +169,45 @@ void Flyout::Hide() {
     ResetHover();
     trackingMouse_ = false;
     metricEditor_ = {};
+    vntEditor_ = {};
     if (window_ != nullptr && IsWindowVisible(window_) != FALSE) {
         ShowWindow(window_, SW_HIDE);
+        UpdateVntWatch();
         PostAction(static_cast<int>(ui::Action::FlyoutHidden), 0);
     }
 }
 
 void Flyout::Update(const Snapshot& snapshot, bool paused, const SampleHistory& history,
-                    const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme) {
+                    const UiSettings& settings, const HardwareInfo* hardware, const VntSnapshot* vnt,
+                    bool lightTheme) {
     snapshot_ = snapshot;
     paused_ = paused;
     history_ = &history;
     settings_ = settings;
     hardware_ = hardware;
+    vnt_ = vnt;
     lightTheme_ = lightTheme;
     if (!snapshot.gpus.empty()) {
         gpuRowSlots_ = snapshot.gpus.size();
     } else if (snapshot.detailsSampled) {
         gpuRowSlots_ = 1;
     }
-    ClampNetworkScroll();
+    ClampContentScroll();
     if (window_ != nullptr) {
         const bool visible = IsWindowVisible(window_) != FALSE;
         ApplyLayout(visible);
         if (visible) {
             InvalidateRect(window_, nullptr, FALSE);
         }
+    }
+}
+
+void Flyout::UpdateVntWatch() {
+    const bool visible = window_ != nullptr && IsWindowVisible(window_) != FALSE;
+    const bool wantWatch = visible && page_ == FlyoutPage::Vnt;
+    if (wantWatch != vntWatchPosted_) {
+        vntWatchPosted_ = wantWatch;
+        PostAction(static_cast<int>(ui::Action::VntWatch), wantWatch ? 1 : 0);
     }
 }
 
@@ -259,14 +279,16 @@ void Flyout::Navigate(FlyoutPage page, int gpuIndex) {
         detailGpu_ = gpuIndex;
     }
     metricEditor_ = {};
+    vntEditor_ = {};
     if (page != page_) {
         backStack_.push_back(page_);
         page_ = page;
-        networkScroll_ = 0.0f;
+        contentScroll_ = 0.0f;
     }
     ResetHover();
     const bool visible = IsWindowVisible(window_) != FALSE;
     ApplyLayout(visible);
+    UpdateVntWatch();
     InvalidateRect(window_, nullptr, FALSE);
     if (visible) {
         UpdateWindow(window_);
@@ -275,6 +297,7 @@ void Flyout::Navigate(FlyoutPage page, int gpuIndex) {
 
 void Flyout::GoBack() {
     metricEditor_ = {};
+    vntEditor_ = {};
     if (page_ == FlyoutPage::Main) {
         Hide();
         return;
@@ -285,40 +308,48 @@ void Flyout::GoBack() {
     } else {
         page_ = FlyoutPage::Main;
     }
-    networkScroll_ = 0.0f;
+    contentScroll_ = 0.0f;
     ResetHover();
     const bool visible = IsWindowVisible(window_) != FALSE;
     ApplyLayout(visible);
+    UpdateVntWatch();
     InvalidateRect(window_, nullptr, FALSE);
     if (visible) {
         UpdateWindow(window_);
     }
 }
 
-float Flyout::NetworkMaxScroll() const {
-    if (page_ != FlyoutPage::Network) {
-        return 0.0f;
-    }
-    return NetworkMaximumScroll(snapshot_, static_cast<float>(ComputeLogicalHeight()));
+bool Flyout::PageScrolls() const {
+    return page_ == FlyoutPage::Network || page_ == FlyoutPage::Vnt;
 }
 
-void Flyout::ClampNetworkScroll() {
-    if (page_ != FlyoutPage::Network) {
-        networkScroll_ = 0.0f;
-        return;
+float Flyout::ContentMaxScroll() const {
+    if (page_ == FlyoutPage::Network) {
+        return NetworkMaximumScroll(snapshot_, static_cast<float>(ComputeLogicalHeight()));
     }
-    networkScroll_ = std::clamp(networkScroll_, 0.0f, NetworkMaxScroll());
+    if (page_ == FlyoutPage::Vnt) {
+        return VntMaximumScroll(vnt_, static_cast<float>(ComputeLogicalHeight()));
+    }
+    return 0.0f;
 }
 
-void Flyout::ScrollNetwork(float delta) {
-    if (page_ != FlyoutPage::Network) {
+void Flyout::ClampContentScroll() {
+    if (!PageScrolls()) {
+        contentScroll_ = 0.0f;
         return;
     }
-    const float next = std::clamp(networkScroll_ + delta, 0.0f, NetworkMaxScroll());
-    if (next == networkScroll_) {
+    contentScroll_ = std::clamp(contentScroll_, 0.0f, ContentMaxScroll());
+}
+
+void Flyout::ScrollContent(float delta) {
+    if (!PageScrolls()) {
         return;
     }
-    networkScroll_ = next;
+    const float next = std::clamp(contentScroll_ + delta, 0.0f, ContentMaxScroll());
+    if (next == contentScroll_) {
+        return;
+    }
+    contentScroll_ = next;
     if (window_ != nullptr) {
         InvalidateRect(window_, nullptr, FALSE);
     }
@@ -334,6 +365,12 @@ void Flyout::HandleClick(int x, int y) {
     if (metricEditor_.active &&
         (hit.command != kHitMetricSave && hit.command != kHitMetricAuto &&
          hit.command != kHitMetricCancel)) {
+        return;
+    }
+    if (vntEditor_.active &&
+        (hit.command != kHitVntEditorField && hit.command != kHitVntEditorMode &&
+         hit.command != kHitVntEditorAuto && hit.command != kHitVntEditorSave &&
+         hit.command != kHitVntEditorCancel)) {
         return;
     }
     switch (hit.command) {
@@ -362,6 +399,60 @@ void Flyout::HandleClick(int x, int y) {
             break;
         case kHitNetwork:
             Navigate(FlyoutPage::Network);
+            break;
+        case kHitVntManage:
+            if (page_ != FlyoutPage::Vnt) {
+                Navigate(FlyoutPage::Vnt);
+            }
+            break;
+        case kHitVntConnect:
+            PostAction(static_cast<int>(ui::Action::VntConnect), hit.value);
+            break;
+        case kHitVntDisconnect:
+            PostAction(static_cast<int>(ui::Action::VntDisconnect), hit.value);
+            break;
+        case kHitVntRestart:
+            PostAction(static_cast<int>(ui::Action::VntRestart), hit.value);
+            break;
+        case kHitVntDelete:
+            PostAction(static_cast<int>(ui::Action::VntDelete), hit.value);
+            break;
+        case kHitVntNew:
+            OpenNewVntProfileEditor();
+            break;
+        case kHitVntEdit:
+            if (hit.value >= 0) {
+                OpenVntProfileEditor(static_cast<std::size_t>(hit.value));
+            }
+            break;
+        case kHitVntEditorField:
+            if (hit.value >= 0 && hit.value < kVntEditorFieldCount) {
+                vntEditor_.focus = hit.value;
+                vntEditor_.error.clear();
+                if (window_ != nullptr) {
+                    InvalidateRect(window_, nullptr, FALSE);
+                }
+            }
+            break;
+        case kHitVntEditorMode:
+            vntEditor_.mode = hit.value == 0 ? VntDeviceMode::Tun : VntDeviceMode::No;
+            vntEditor_.error.clear();
+            if (window_ != nullptr) {
+                InvalidateRect(window_, nullptr, FALSE);
+            }
+            break;
+        case kHitVntEditorAuto:
+            vntEditor_.autoConnect = hit.value == 0;
+            vntEditor_.error.clear();
+            if (window_ != nullptr) {
+                InvalidateRect(window_, nullptr, FALSE);
+            }
+            break;
+        case kHitVntEditorSave:
+            SubmitVntProfileEditor();
+            break;
+        case kHitVntEditorCancel:
+            CancelVntProfileEditor();
             break;
         case kHitSelf:
             Navigate(FlyoutPage::Self);
@@ -487,6 +578,191 @@ void Flyout::SendInterfaceMetricRequest(std::optional<std::uint32_t> metric) {
     metricEditor_.error =
         (metric.has_value() ? L"修改失败：" : L"恢复自动失败：") +
         FormatSystemError(static_cast<DWORD>(result));
+    if (window_ != nullptr) {
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+}
+
+void Flyout::OpenNewVntProfileEditor() {
+    vntEditor_ = {};
+    vntEditor_.active = true;
+    vntEditor_.isNew = true;
+    vntEditor_.fields[static_cast<std::size_t>(VntEditField::Servers)] =
+        L"tcp://vnt2.rustvnt.com:29872";
+    vntEditor_.mode = VntDeviceMode::Tun;
+    vntEditor_.focus = 0;
+    ResetHover();
+    ApplyLayout(true);
+    if (window_ != nullptr) {
+        InvalidateRect(window_, nullptr, FALSE);
+        if (IsWindowVisible(window_) != FALSE) {
+            UpdateWindow(window_);
+        }
+    }
+}
+
+void Flyout::OpenVntProfileEditor(std::size_t entryIndex) {
+    if (vnt_ == nullptr || entryIndex >= vnt_->entries.size()) {
+        return;
+    }
+    const VntProfile& profile = vnt_->entries[entryIndex].profile;
+    vntEditor_ = {};
+    vntEditor_.active = true;
+    vntEditor_.isNew = false;
+    vntEditor_.id = profile.id;
+    vntEditor_.mode = profile.mode;
+    vntEditor_.autoConnect = profile.autoConnect;
+    vntEditor_.focus = 0;
+    vntEditor_.fields[static_cast<std::size_t>(VntEditField::Name)] = profile.name;
+    vntEditor_.fields[static_cast<std::size_t>(VntEditField::Servers)] =
+        JoinVntServers(profile.servers);
+    vntEditor_.fields[static_cast<std::size_t>(VntEditField::NetworkCode)] = profile.networkCode;
+    vntEditor_.fields[static_cast<std::size_t>(VntEditField::Password)] = profile.password;
+    vntEditor_.fields[static_cast<std::size_t>(VntEditField::DeviceName)] = profile.deviceName;
+    vntEditor_.fields[static_cast<std::size_t>(VntEditField::Ip)] = profile.ip;
+    vntEditor_.fields[static_cast<std::size_t>(VntEditField::Mtu)] = profile.mtu;
+    ResetHover();
+    ApplyLayout(true);
+    if (window_ != nullptr) {
+        InvalidateRect(window_, nullptr, FALSE);
+        if (IsWindowVisible(window_) != FALSE) {
+            UpdateWindow(window_);
+        }
+    }
+}
+
+void Flyout::CancelVntProfileEditor() {
+    if (!vntEditor_.active) {
+        return;
+    }
+    CloseVntProfileEditor();
+}
+
+void Flyout::CloseVntProfileEditor() {
+    vntEditor_ = {};
+    ResetHover();
+    ApplyLayout(true);
+    if (window_ != nullptr) {
+        InvalidateRect(window_, nullptr, FALSE);
+        if (IsWindowVisible(window_) != FALSE) {
+            UpdateWindow(window_);
+        }
+    }
+}
+
+void Flyout::SubmitVntProfileEditor() {
+    if (!vntEditor_.active) {
+        return;
+    }
+    VntProfile profile;
+    profile.id = vntEditor_.id;
+    profile.name = TrimVntText(
+        vntEditor_.fields[static_cast<std::size_t>(VntEditField::Name)]);
+    profile.servers = SplitVntServers(
+        vntEditor_.fields[static_cast<std::size_t>(VntEditField::Servers)]);
+    profile.networkCode = TrimVntText(
+        vntEditor_.fields[static_cast<std::size_t>(VntEditField::NetworkCode)]);
+    profile.password = TrimVntText(
+        vntEditor_.fields[static_cast<std::size_t>(VntEditField::Password)]);
+    profile.deviceName = TrimVntText(
+        vntEditor_.fields[static_cast<std::size_t>(VntEditField::DeviceName)]);
+    profile.ip = TrimVntText(vntEditor_.fields[static_cast<std::size_t>(VntEditField::Ip)]);
+    profile.mtu = TrimVntText(vntEditor_.fields[static_cast<std::size_t>(VntEditField::Mtu)]);
+    profile.mode = vntEditor_.mode;
+    profile.autoConnect = vntEditor_.autoConnect;
+    SendVntProfileRequest(profile);
+}
+
+void Flyout::SendVntProfileRequest(const VntProfile& profile) {
+    if (!vntEditor_.active) {
+        return;
+    }
+    if (owner_ == nullptr) {
+        vntEditor_.error = L"无法保存：主窗口不可用。";
+        if (window_ != nullptr) {
+            InvalidateRect(window_, nullptr, FALSE);
+        }
+        return;
+    }
+    ui::VntProfileRequest request;
+    request.profile = profile;
+    request.ok = false;
+    SendMessageW(owner_, ui::kVntProfileMessage, 0, reinterpret_cast<LPARAM>(&request));
+    if (request.ok) {
+        CloseVntProfileEditor();
+        return;
+    }
+    vntEditor_.error = request.error.empty() ? L"保存失败" : request.error;
+    if (window_ != nullptr) {
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+}
+
+void Flyout::MoveVntEditorFocus(int delta) {
+    if (!vntEditor_.active) {
+        return;
+    }
+    const int count = kVntEditorFieldCount;
+    vntEditor_.focus = ((vntEditor_.focus + delta) % count + count) % count;
+    vntEditor_.error.clear();
+    if (window_ != nullptr) {
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+}
+
+void Flyout::HandleVntEditorChar(wchar_t character) {
+    if (!vntEditor_.active) {
+        return;
+    }
+    if (character < 0x20 || character == 0x7F) {
+        return;
+    }
+    const int focus = vntEditor_.focus;
+    if (focus < 0 || focus >= kVntEditorFieldCount) {
+        return;
+    }
+    std::wstring& value = vntEditor_.fields[static_cast<std::size_t>(focus)];
+    std::size_t maxLength = 64;
+    switch (static_cast<VntEditField>(focus)) {
+        case VntEditField::Name:
+            maxLength = 40;
+            break;
+        case VntEditField::Servers:
+            maxLength = 200;
+            break;
+        case VntEditField::NetworkCode:
+            maxLength = 64;
+            if (character == L' ' || character == L'\t') {
+                return;
+            }
+            break;
+        case VntEditField::Password:
+            maxLength = 64;
+            break;
+        case VntEditField::DeviceName:
+            maxLength = 64;
+            break;
+        case VntEditField::Ip:
+            maxLength = 24;
+            if (!((character >= L'0' && character <= L'9') || character == L'.' ||
+                  character == L'/')) {
+                return;
+            }
+            break;
+        case VntEditField::Mtu:
+            maxLength = 4;
+            if (character < L'0' || character > L'9') {
+                return;
+            }
+            break;
+        case VntEditField::Count:
+            return;
+    }
+    if (value.size() >= maxLength) {
+        return;
+    }
+    value.push_back(character);
+    vntEditor_.error.clear();
     if (window_ != nullptr) {
         InvalidateRect(window_, nullptr, FALSE);
     }
@@ -627,13 +903,13 @@ LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_MOUSEWHEEL: {
-            if (metricEditor_.active) {
+            if (metricEditor_.active || vntEditor_.active) {
                 return 0;
             }
-            if (page_ == FlyoutPage::Network) {
+            if (PageScrolls()) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
                 if (delta != 0) {
-                    ScrollNetwork(-static_cast<float>(delta) /
+                    ScrollContent(-static_cast<float>(delta) /
                                   static_cast<float>(WHEEL_DELTA) * 96.0f);
                 }
                 return 0;
@@ -653,6 +929,30 @@ LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             break;
 
         case WM_KEYDOWN:
+            if (vntEditor_.active) {
+                if (wParam == VK_ESCAPE) {
+                    CancelVntProfileEditor();
+                } else if (wParam == VK_RETURN) {
+                    SubmitVntProfileEditor();
+                } else if (wParam == VK_BACK) {
+                    const int focus = vntEditor_.focus;
+                    if (focus >= 0 && focus < kVntEditorFieldCount &&
+                        !vntEditor_.fields[static_cast<std::size_t>(focus)].empty()) {
+                        vntEditor_.fields[static_cast<std::size_t>(focus)].pop_back();
+                        vntEditor_.error.clear();
+                        if (window_ != nullptr) {
+                            InvalidateRect(window_, nullptr, FALSE);
+                        }
+                    }
+                } else if (wParam == VK_TAB) {
+                    MoveVntEditorFocus((GetKeyState(VK_SHIFT) & 0x8000) != 0 ? -1 : 1);
+                } else if (wParam == VK_DOWN) {
+                    MoveVntEditorFocus(1);
+                } else if (wParam == VK_UP) {
+                    MoveVntEditorFocus(-1);
+                }
+                return 0;
+            }
             if (metricEditor_.active) {
                 if (wParam == VK_ESCAPE) {
                     CancelInterfaceMetricEditor();
@@ -672,29 +972,29 @@ LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 // page shortcuts and space-to-pause from firing.
                 return 0;
             }
-            if (page_ == FlyoutPage::Network) {
+            if (PageScrolls()) {
                 if (wParam == VK_NEXT) {
-                    ScrollNetwork(440.0f);
+                    ScrollContent(440.0f);
                     return 0;
                 }
                 if (wParam == VK_PRIOR) {
-                    ScrollNetwork(-440.0f);
+                    ScrollContent(-440.0f);
                     return 0;
                 }
                 if (wParam == VK_DOWN) {
-                    ScrollNetwork(48.0f);
+                    ScrollContent(48.0f);
                     return 0;
                 }
                 if (wParam == VK_UP) {
-                    ScrollNetwork(-48.0f);
+                    ScrollContent(-48.0f);
                     return 0;
                 }
                 if (wParam == VK_HOME) {
-                    ScrollNetwork(-1000000.0f);
+                    ScrollContent(-1000000.0f);
                     return 0;
                 }
                 if (wParam == VK_END) {
-                    ScrollNetwork(1000000.0f);
+                    ScrollContent(1000000.0f);
                     return 0;
                 }
             }
@@ -713,6 +1013,10 @@ LRESULT Flyout::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             break;
 
         case WM_CHAR:
+            if (vntEditor_.active) {
+                HandleVntEditorChar(static_cast<wchar_t>(wParam));
+                return 0;
+            }
             if (metricEditor_.active) {
                 const wchar_t ch = static_cast<wchar_t>(wParam);
                 if (ch >= L'0' && ch <= L'9') {
@@ -797,10 +1101,13 @@ void Flyout::Paint(HDC dc) {
         graphics.SetPageUnit(Gdiplus::UnitPixel);
         graphics.ScaleTransform(scale, scale);
 
-        if (page_ == FlyoutPage::Network) {
+        if (PageScrolls()) {
             const float panelHeight = static_cast<float>(pixelHeight) / scale;
-            networkScroll_ =
-                std::clamp(networkScroll_, 0.0f, NetworkMaximumScroll(snapshot_, panelHeight));
+            const float maxScroll =
+                page_ == FlyoutPage::Vnt
+                    ? VntMaximumScroll(vnt_, panelHeight)
+                    : NetworkMaximumScroll(snapshot_, panelHeight);
+            contentScroll_ = std::clamp(contentScroll_, 0.0f, maxScroll);
         }
         static const SampleHistory kEmptyHistory;
         const FlyoutRenderInput input{graphics,
@@ -811,16 +1118,18 @@ void Flyout::Paint(HDC dc) {
                                       history_ != nullptr ? *history_ : kEmptyHistory,
                                       settings_,
                                       hardware_,
+                                      vnt_,
                                       page_,
                                       detailGpu_,
                                       gpuRowSlots_,
                                       paused_,
                                       lightTheme_,
                                       GapThresholdSeconds(),
-                                      networkScroll_,
+                                      contentScroll_,
                                       hoverCommand_,
                                       hoverValue_,
-                                      &metricEditor_};
+                                      &metricEditor_,
+                                      &vntEditor_};
         RenderFlyout(input, hitTargets_);
         graphics.Flush();
     }

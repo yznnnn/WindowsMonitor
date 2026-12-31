@@ -3,6 +3,7 @@
 #include "core/app_settings.h"
 #include "core/history.h"
 #include "core/metrics.h"
+#include "core/vnt_types.h"
 #include "ui/flyout.h"
 
 #include <cstddef>
@@ -25,6 +26,12 @@ constexpr float kHeaderHeight = 60.0f;
 constexpr float kPrimaryHeight = 172.0f;
 constexpr float kGpuRowHeight = 92.0f;
 constexpr float kNetworkHeight = 134.0f;
+constexpr float kVntCardGap = 10.0f;
+constexpr float kVntCardHeaderHeight = 44.0f;
+constexpr float kVntCardRowHeight = 48.0f;
+constexpr float kVntCardEmptyRowHeight = 42.0f;
+constexpr float kVntCardMoreRowHeight = 30.0f;
+constexpr int kMaxMainVntRows = 3;
 constexpr float kFooterHeight = 38.0f;
 constexpr float kDetailMaxHeight = 608.0f;
 constexpr float kScrollViewportTop = 56.0f;
@@ -67,6 +74,18 @@ enum HitCommand : int {
     kHitMetricSave = 26,
     kHitMetricAuto = 27,
     kHitMetricCancel = 28,
+    kHitVntManage = 30,
+    kHitVntConnect = 31,
+    kHitVntDisconnect = 32,
+    kHitVntRestart = 33,
+    kHitVntEdit = 34,
+    kHitVntDelete = 35,
+    kHitVntNew = 36,
+    kHitVntEditorField = 40,
+    kHitVntEditorMode = 41,
+    kHitVntEditorAuto = 42,
+    kHitVntEditorSave = 43,
+    kHitVntEditorCancel = 44,
 };
 
 // Everything Flyout's window/input code needs to hand to its renderer. The
@@ -81,16 +100,18 @@ struct FlyoutRenderInput {
     const SampleHistory& history;
     const UiSettings& settings;
     const HardwareInfo* hardware = nullptr;
+    const VntSnapshot* vnt = nullptr;
     FlyoutPage page = FlyoutPage::Main;
     int detailGpu = 0;
     std::size_t gpuRowSlots = 1;
     bool paused = false;
     bool lightTheme = true;
     double gapSeconds = 2.5;
-    float networkScroll = 0.0f;
+    float contentScroll = 0.0f;
     int hoverCommand = 0;
     int hoverValue = 0;
     const InterfaceMetricEditorState* metricEditor = nullptr;
+    const VntProfileEditorState* vntEditor = nullptr;
 };
 
 // Draws the complete flyout into the already-scaled Graphics target, fills
@@ -99,12 +120,14 @@ void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& 
 
 // Logical height (DIP) the flyout window should use for a page. Detail pages
 // shrink to their painted content up to kDetailMaxHeight; the main page keeps
-// its GPU-row driven formula.
-float FlyoutPanelHeight(const Snapshot& snapshot, const HardwareInfo* hardware, FlyoutPage page,
-                        int detailGpu, std::size_t gpuRowSlots);
+// its GPU-row and VNT-card driven formula.
+float FlyoutPanelHeight(const Snapshot& snapshot, const HardwareInfo* hardware,
+                        const VntSnapshot* vnt, FlyoutPage page, int detailGpu,
+                        std::size_t gpuRowSlots);
 
-// Scroll range helper used by Flyout's input/scroll state. Uses the same page
-// measurement as the renderer so scrolling and painted content cannot drift.
+// Scroll range helpers used by Flyout's input/scroll state. They reuse the same
+// page measurements as the renderer so scrolling and painted content cannot drift.
 float NetworkMaximumScroll(const Snapshot& snapshot, float panelHeight);
+float VntMaximumScroll(const VntSnapshot* vnt, float panelHeight);
 
 }  // namespace wm

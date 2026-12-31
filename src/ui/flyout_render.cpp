@@ -1,5 +1,7 @@
 #include "ui/flyout_render_internal.h"
 
+#include "core/vnt_state.h"
+
 #include <strsafe.h>
 
 #include <algorithm>
@@ -118,6 +120,8 @@ std::wstring PageTitle(const FlyoutPage page, const Snapshot& snapshot, int deta
         }
         case FlyoutPage::Network:
             return L"网络";
+        case FlyoutPage::Vnt:
+            return L"组网";
         case FlyoutPage::Self:
             return L"自身开销";
         case FlyoutPage::Settings:
@@ -619,17 +623,20 @@ void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& 
                           input.history,
                           input.settings,
                           input.hardware,
+                          input.vnt,
                           input.paused,
                           input.lightTheme,
                           input.detailGpu,
                           input.gpuRowSlots,
                           hits,
                           input.gapSeconds,
-                          input.networkScroll,
-                          panelHeight};
+                          input.contentScroll,
+                          panelHeight,
+                          input.vntEditor};
 
     DrawHeader(context, input.page);
-    const bool clippedScrollView = input.page == FlyoutPage::Network;
+    const bool clippedScrollView =
+        input.page == FlyoutPage::Network || input.page == FlyoutPage::Vnt;
     if (clippedScrollView) {
         RECT textClip{0, static_cast<LONG>(std::lround(kScrollViewportTop * input.scale)),
                       input.pixelWidth, input.pixelHeight};
@@ -644,6 +651,8 @@ void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& 
             const float rows = static_cast<float>(input.gpuRowSlots);
             const float networkTop = gpuTop + rows * kGpuRowHeight + 10.0f;
             DrawNetworkCard(context, networkTop);
+            const float vntTop = networkTop + kNetworkHeight + kVntCardGap;
+            DrawVntCard(context, vntTop);
             DrawFooter(context, panelHeight);
             break;
         }
@@ -658,6 +667,9 @@ void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& 
             break;
         case FlyoutPage::Network:
             DrawNetworkDetail(context);
+            break;
+        case FlyoutPage::Vnt:
+            DrawVntDetail(context);
             break;
         case FlyoutPage::Self:
             DrawSelfDetail(context);
@@ -681,6 +693,11 @@ void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& 
         DrawInterfaceMetricEditor(graphics, fonts, palette, *input.metricEditor, hits,
                                   panelHeight);
     }
+    if (input.page == FlyoutPage::Vnt && input.vntEditor != nullptr && input.vntEditor->active) {
+        paint::ClearGdiTextPass();
+        hits.clear();
+        DrawVntProfileEditor(graphics, fonts, palette, *input.vntEditor, hits, panelHeight);
+    }
 
     if (input.hoverCommand != 0) {
         for (const FlyoutHitTarget& hit : hits) {
@@ -693,6 +710,394 @@ void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& 
             }
         }
     }
+}
+
+const wchar_t* VntPhaseText(VntPhase phase) {
+    switch (phase) {
+        case VntPhase::Starting:
+            return L"连接中…";
+        case VntPhase::Online:
+            return L"在线";
+        case VntPhase::Offline:
+            return L"离线";
+        case VntPhase::Error:
+            return L"错误";
+        case VntPhase::Stopped:
+        default:
+            return L"已停止";
+    }
+}
+
+Color VntPhaseColor(const Palette& p, VntPhase phase) {
+    switch (phase) {
+        case VntPhase::Starting:
+            return p.accent;
+        case VntPhase::Online:
+            return p.live;
+        case VntPhase::Offline:
+        case VntPhase::Error:
+            return p.hot;
+        case VntPhase::Stopped:
+        default:
+            return p.muted;
+    }
+}
+
+std::wstring FormatVntInfoLine(const VntEntry& entry) {
+    const VntProfile& profile = entry.profile;
+    const VntProfileStatus& status = entry.status;
+    const auto append = [](std::wstring& text, const std::wstring& part) {
+        if (part.empty()) {
+            return;
+        }
+        if (!text.empty()) {
+            text += L" · ";
+        }
+        text += part;
+    };
+    switch (status.phase) {
+        case VntPhase::Error:
+            return status.detail.empty() ? L"启动失败" : status.detail;
+        case VntPhase::Starting:
+            return L"正在启动…";
+        case VntPhase::Online:
+        case VntPhase::Offline: {
+            std::wstring text;
+            if (!status.virtualIp.empty()) {
+                append(text, L"虚拟 IP " + status.virtualIp);
+            }
+            if (status.phase == VntPhase::Online) {
+                if (status.onlineClients > 0) {
+                    append(text, L"节点 " + std::to_wstring(status.onlineClients));
+                }
+                if (status.rttMs >= 0) {
+                    append(text, L"RTT " + std::to_wstring(status.rttMs) + L" ms");
+                }
+            } else {
+                append(text, L"尚未连接服务端");
+            }
+            if (status.encrypted) {
+                append(text, L"端到端加密");
+            }
+            if (status.configChanged) {
+                append(text, L"已修改，重启后生效");
+            }
+            if (text.empty()) {
+                text = L"运行中";
+            }
+            return text;
+        }
+        case VntPhase::Stopped:
+        default:
+            if (profile.autoConnect) {
+                return L"启动时自动连接";
+            }
+            if (!profile.servers.empty()) {
+                return profile.servers.front();
+            }
+            return L"未连接";
+    }
+}
+
+Color VntInfoColor(const Palette& p, const VntEntry& entry) {
+    switch (entry.status.phase) {
+        case VntPhase::Error:
+            return p.hot;
+        case VntPhase::Starting:
+            return p.mid;
+        case VntPhase::Online:
+            return entry.status.configChanged ? p.accent : p.muted;
+        case VntPhase::Offline:
+            return p.mid;
+        case VntPhase::Stopped:
+        default:
+            return p.muted;
+    }
+}
+
+float VntMainCardHeight(const VntSnapshot* vnt) {
+    const std::size_t count = vnt != nullptr ? vnt->entries.size() : 0;
+    const std::size_t rows = std::min<std::size_t>(count, static_cast<std::size_t>(kMaxMainVntRows));
+    float height = kVntCardHeaderHeight;
+    if (rows == 0) {
+        height += kVntCardEmptyRowHeight;
+    } else {
+        height += static_cast<float>(rows) * kVntCardRowHeight;
+        if (count > rows) {
+            height += kVntCardMoreRowHeight;
+        }
+    }
+    return height;
+}
+
+void DrawVntCard(RenderContext& c, float top) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const float height = VntMainCardHeight(c.vnt);
+    const GraphicsState state = g.Save();
+    g.TranslateTransform(kCardLeft, top);
+    DrawCard(c, 0.0f, 0.0f, kCardWidth, height);
+    AddHit(c, kCardLeft, top, kCardLeft + kCardWidth, top + kVntCardHeaderHeight, kHitVntManage);
+    paint::DrawIcon(g, paint::Icon::Layers, 26.0f, 22.0f, 20.0f, p.accent);
+    paint::DrawTextAt(g, L"组网", f.netTitle, p.white, 44.0f, 27.4f);
+    paint::DrawTextAt(g, L"管理", f.model, p.mid, 442.0f, 27.0f, paint::HAlign::Right);
+    paint::DrawIcon(g, paint::Icon::ArrowRight, 456.0f, 22.0f, 14.0f, p.muted);
+
+    static const std::vector<VntEntry> kEmptyEntries;
+    const std::vector<VntEntry>& entries = c.vnt != nullptr ? c.vnt->entries : kEmptyEntries;
+    const std::size_t count = entries.size();
+    const std::size_t rows =
+        std::min<std::size_t>(count, static_cast<std::size_t>(kMaxMainVntRows));
+    float y = kVntCardHeaderHeight;
+    if (rows == 0) {
+        paint::DrawTextAt(g, L"暂无组网配置", f.model, p.muted, 44.0f, y + 26.0f);
+        paint::DrawTextAt(g, L"新建", f.small, p.accent, 442.0f, y + 25.0f,
+                          paint::HAlign::Right);
+        paint::DrawIcon(g, paint::Icon::ArrowRight, 456.0f, y + 20.0f, 13.0f, p.muted);
+        AddHit(c, kCardLeft, top + y, kCardLeft + kCardWidth, top + y + kVntCardEmptyRowHeight,
+               kHitVntManage);
+        g.Restore(state);
+        return;
+    }
+
+    for (std::size_t i = 0; i < rows; ++i) {
+        const VntEntry& entry = entries[i];
+        if (i != 0) {
+            DrawSeparator(g, 17.0f, y, 463.0f, y, p.rule);
+        }
+        SolidBrush dot(VntPhaseColor(p, entry.status.phase));
+        g.FillEllipse(&dot, 26.0f - 3.5f, y + 19.0f - 3.5f, 7.0f, 7.0f);
+        const std::wstring name =
+            entry.profile.name.empty() ? entry.profile.id : entry.profile.name;
+        paint::DrawTextAt(g, paint::Ellipsize(g, name, f.gpuTitle, 250.0f), f.gpuTitle, p.white,
+                          40.0f, y + 18.5f);
+        paint::DrawTextAt(g, paint::Ellipsize(g, FormatVntInfoLine(entry), f.small, 340.0f),
+                          f.small, VntInfoColor(p, entry), 40.0f, y + 36.0f);
+
+        const bool active = VntPhaseActive(entry.status.phase);
+        constexpr float kButtonWidth = 58.0f;
+        constexpr float kButtonHeight = 26.0f;
+        const float bx = 463.0f - kButtonWidth;
+        const float by = y + (kVntCardRowHeight - kButtonHeight) / 2.0f;
+        paint::FillRoundedRect(g, bx, by, kButtonWidth, kButtonHeight, 13.0f,
+                               active ? p.soft : WithAlpha(p.accent, 26));
+        paint::DrawRoundedOutline(g, bx + 0.5f, by + 0.5f, kButtonWidth - 1.0f,
+                                  kButtonHeight - 1.0f, 12.5f,
+                                  active ? p.rule : WithAlpha(p.accent, 120), 1.0f);
+        paint::DrawTextAt(g, active ? L"停止" : L"连接", f.footerBold, active ? p.mid : p.accent,
+                          bx + kButtonWidth / 2.0f, by + 17.4f, paint::HAlign::Center);
+        AddHit(c, kCardLeft + bx, top + by, kCardLeft + bx + kButtonWidth,
+               top + by + kButtonHeight, active ? kHitVntDisconnect : kHitVntConnect,
+               static_cast<int>(i));
+        AddHit(c, kCardLeft, top + y, kCardLeft + kCardWidth, top + y + kVntCardRowHeight,
+               kHitVntManage);
+        y += kVntCardRowHeight;
+    }
+    if (count > rows) {
+        paint::DrawTextAt(g, L"查看全部 " + std::to_wstring(count) + L" 个", f.small, p.mid, 40.0f,
+                          y + 20.0f);
+        paint::DrawIcon(g, paint::Icon::ArrowRight, 456.0f, y + 15.0f, 13.0f, p.muted);
+        AddHit(c, kCardLeft, top + y, kCardLeft + kCardWidth, top + y + kVntCardMoreRowHeight,
+               kHitVntManage);
+    }
+    g.Restore(state);
+}
+
+namespace {
+
+std::wstring MaskVntPassword(const std::wstring& value) {
+    return std::wstring(value.size(), L'*');
+}
+
+}  // namespace
+
+void DrawVntProfileEditor(Graphics& graphics, UiFonts& fonts, const Palette& p,
+                          const VntProfileEditorState& editor,
+                          std::vector<FlyoutHitTarget>& hits, float panelHeight) {
+    constexpr float kLeft = 40.0f;
+    constexpr float kWidth = 432.0f;
+    constexpr float kHeight = 432.0f;
+    const float kTop = std::max(kHeaderHeight + 8.0f, (panelHeight - kHeight) / 2.0f);
+    const float kInnerLeft = kLeft + 20.0f;
+    const float kInnerWidth = kWidth - 40.0f;
+    const float kInnerRight = kInnerLeft + kInnerWidth;
+    const float kRowsTop = kTop + 46.0f;
+    constexpr float kRowPitch = 54.0f;
+
+    SolidBrush scrim(Color(132, 0, 0, 0));
+    graphics.FillRectangle(&scrim, -2.0f, -2.0f, kLogicalWidth + 4.0f, panelHeight + 4.0f);
+    paint::FillRoundedRect(graphics, kLeft, kTop, kWidth, kHeight, 14.0f, p.card);
+    paint::DrawRoundedOutline(graphics, kLeft + 0.5f, kTop + 0.5f, kWidth - 1.0f,
+                              kHeight - 1.0f, 14.0f, p.outline, 1.0f);
+    paint::DrawTextAt(graphics, editor.isNew ? L"新建组网" : L"编辑组网", fonts.graphTitle, p.white,
+                      kInnerLeft, kTop + 30.0f);
+
+    const auto addHit = [&](float left, float top, float right, float bottom, int command,
+                            int value) {
+        FlyoutHitTarget hit;
+        hit.left = left;
+        hit.top = top;
+        hit.right = right;
+        hit.bottom = bottom;
+        hit.command = command;
+        hit.value = value;
+        hits.push_back(hit);
+    };
+
+    struct FieldLayout {
+        VntEditField field;
+        const wchar_t* label;
+        const wchar_t* placeholder;
+        float x;
+        float y;
+        float width;
+    };
+    const float half = (kInnerWidth - 10.0f) / 2.0f;
+    const float rightX = kInnerLeft + half + 10.0f;
+    const FieldLayout layouts[] = {
+        {VntEditField::Name, L"显示名称", L"办公网络", kInnerLeft, kRowsTop, kInnerWidth},
+        {VntEditField::Servers, L"服务端", L"tcp://vnt2.rustvnt.com:29872", kInnerLeft,
+         kRowsTop + kRowPitch, kInnerWidth},
+        {VntEditField::NetworkCode, L"组网编号", L"例如 123456", kInnerLeft,
+         kRowsTop + 2.0f * kRowPitch, half},
+        {VntEditField::Password, L"组网口令", L"可选", rightX, kRowsTop + 2.0f * kRowPitch, half},
+        {VntEditField::DeviceName, L"设备名称", L"可选，默认本机名称", kInnerLeft,
+         kRowsTop + 3.0f * kRowPitch, half},
+        {VntEditField::Ip, L"固定虚拟 IP", L"可选，如 10.10.0.2/24", rightX,
+         kRowsTop + 3.0f * kRowPitch, half},
+        {VntEditField::Mtu, L"MTU 可选", L"576-1500", kInnerLeft,
+         kRowsTop + 4.0f * kRowPitch, 96.0f},
+    };
+
+    for (const FieldLayout& layout : layouts) {
+        const int index = static_cast<int>(layout.field);
+        const bool focused = editor.focus == index;
+        paint::DrawTextAt(graphics, layout.label, fonts.note, p.muted, layout.x,
+                          layout.y + 11.0f);
+        const float inputTop = layout.y + 16.0f;
+        constexpr float kInputHeight = 32.0f;
+        paint::FillRoundedRect(graphics, layout.x, inputTop, layout.width, kInputHeight, 8.0f,
+                               p.bg);
+        paint::DrawRoundedOutline(graphics, layout.x + 0.5f, inputTop + 0.5f,
+                                  layout.width - 1.0f, kInputHeight - 1.0f, 8.0f,
+                                  focused ? WithAlpha(p.accent, 180) : p.rule,
+                                  focused ? 1.2f : 1.0f);
+        const std::wstring& raw =
+            editor.fields[static_cast<std::size_t>(index)];
+        const std::wstring display =
+            layout.field == VntEditField::Password ? MaskVntPassword(raw) : raw;
+        const float textLeft = layout.x + 10.0f;
+        const float baseline = inputTop + 21.0f;
+        const float textMax = std::max(4.0f, layout.width - 20.0f);
+        if (display.empty()) {
+            paint::DrawTextAt(graphics,
+                              paint::Ellipsize(graphics, layout.placeholder, fonts.model, textMax),
+                              fonts.model, p.muted, textLeft, baseline);
+            if (focused) {
+                paint::FillRoundedRect(graphics, textLeft, inputTop + 8.0f, 1.6f, 16.0f, 0.8f,
+                                       p.accent);
+            }
+        } else {
+            const std::wstring shown = paint::Ellipsize(graphics, display, fonts.info, textMax);
+            paint::DrawTextAt(graphics, shown, fonts.info, p.white, textLeft, baseline);
+            if (focused) {
+                const float width = paint::MeasureText(graphics, shown, fonts.info);
+                if (width <= textMax - 2.0f) {
+                    paint::FillRoundedRect(graphics, textLeft + width + 2.0f, inputTop + 8.0f,
+                                           1.6f, 16.0f, 0.8f, p.accent);
+                }
+            }
+        }
+        addHit(layout.x, layout.y + 12.0f, layout.x + layout.width, layout.y + 54.0f,
+               kHitVntEditorField, index);
+    }
+
+    // Device mode segmented control on the same row as MTU.
+    {
+        const float y = kRowsTop + 4.0f * kRowPitch;
+        paint::DrawTextAt(graphics, L"设备模式", fonts.note, p.muted, rightX, y + 11.0f);
+        const float top = y + 16.0f;
+        constexpr float kHeightSeg = 32.0f;
+        paint::FillRoundedRect(graphics, rightX, top, half, kHeightSeg, 8.0f, p.bg);
+        paint::DrawRoundedOutline(graphics, rightX + 0.5f, top + 0.5f, half - 1.0f,
+                                  kHeightSeg - 1.0f, 8.0f, p.rule, 1.0f);
+        const std::wstring labels[2] = {L"虚拟网卡", L"无网卡"};
+        const int selected = editor.mode == VntDeviceMode::No ? 1 : 0;
+        const float optionWidth = half / 2.0f;
+        for (int i = 0; i < 2; ++i) {
+            const float x = rightX + static_cast<float>(i) * optionWidth;
+            if (i == selected) {
+                paint::FillRoundedRect(graphics, x + 3.0f, top + 3.0f, optionWidth - 6.0f,
+                                       kHeightSeg - 6.0f, 6.0f, p.soft);
+                paint::DrawRoundedOutline(graphics, x + 3.0f, top + 3.0f, optionWidth - 6.0f,
+                                          kHeightSeg - 6.0f, 6.0f, p.outline, 1.0f);
+            }
+            Font& font = i == selected ? fonts.optionBold : fonts.option;
+            paint::DrawTextAt(graphics, labels[i], font, i == selected ? p.accent : p.mid,
+                              x + optionWidth / 2.0f, top + 21.0f, paint::HAlign::Center);
+            addHit(x, top, x + optionWidth, top + kHeightSeg, kHitVntEditorMode, i);
+        }
+    }
+
+    // Auto-connect toggle.
+    const float autoTop = kRowsTop + 5.0f * kRowPitch;
+    paint::DrawTextAt(graphics, L"启动时自动连接", fonts.model, p.mid, kInnerLeft,
+                      autoTop + 19.0f);
+    {
+        constexpr float kWidthSeg = 120.0f;
+        constexpr float kHeightSeg = 28.0f;
+        const float x = kInnerRight - kWidthSeg;
+        const float top = autoTop + 1.0f;
+        paint::FillRoundedRect(graphics, x, top, kWidthSeg, kHeightSeg, 8.0f, p.bg);
+        paint::DrawRoundedOutline(graphics, x + 0.5f, top + 0.5f, kWidthSeg - 1.0f,
+                                  kHeightSeg - 1.0f, 8.0f, p.rule, 1.0f);
+        const std::wstring labels[2] = {L"开", L"关"};
+        const int selected = editor.autoConnect ? 0 : 1;
+        const float optionWidth = kWidthSeg / 2.0f;
+        for (int i = 0; i < 2; ++i) {
+            const float ox = x + static_cast<float>(i) * optionWidth;
+            if (i == selected) {
+                paint::FillRoundedRect(graphics, ox + 3.0f, top + 3.0f, optionWidth - 6.0f,
+                                       kHeightSeg - 6.0f, 6.0f, p.soft);
+                paint::DrawRoundedOutline(graphics, ox + 3.0f, top + 3.0f, optionWidth - 6.0f,
+                                          kHeightSeg - 6.0f, 6.0f, p.outline, 1.0f);
+            }
+            paint::DrawTextAt(graphics, labels[i], i == selected ? fonts.optionBold : fonts.option,
+                              i == selected ? p.accent : p.mid, ox + optionWidth / 2.0f,
+                              top + 19.0f, paint::HAlign::Center);
+            addHit(ox, top, ox + optionWidth, top + kHeightSeg, kHitVntEditorAuto, i);
+        }
+    }
+
+    if (!editor.error.empty()) {
+        paint::DrawTextAt(graphics,
+                          paint::Ellipsize(graphics, editor.error, fonts.small, kInnerWidth),
+                          fonts.small, p.hot, kInnerLeft, kTop + 362.0f);
+    }
+
+    constexpr float kButtonHeight = 34.0f;
+    constexpr float kButtonWidth = 96.0f;
+    const float buttonsTop = kTop + 374.0f;
+    const float saveLeft = kInnerRight - kButtonWidth;
+    const float cancelLeft = saveLeft - 10.0f - kButtonWidth;
+    paint::FillRoundedRect(graphics, cancelLeft, buttonsTop, kButtonWidth, kButtonHeight, 9.0f,
+                           p.soft);
+    paint::DrawRoundedOutline(graphics, cancelLeft + 0.5f, buttonsTop + 0.5f, kButtonWidth - 1.0f,
+                              kButtonHeight - 1.0f, 9.0f, p.rule, 1.0f);
+    paint::DrawTextAt(graphics, L"取消", fonts.option, p.mid, cancelLeft + kButtonWidth / 2.0f,
+                      buttonsTop + 22.0f, paint::HAlign::Center);
+    addHit(cancelLeft, buttonsTop, cancelLeft + kButtonWidth, buttonsTop + kButtonHeight,
+           kHitVntEditorCancel, 0);
+
+    paint::FillRoundedRect(graphics, saveLeft, buttonsTop, kButtonWidth, kButtonHeight, 9.0f,
+                           WithAlpha(p.accent, 42));
+    paint::DrawRoundedOutline(graphics, saveLeft + 0.5f, buttonsTop + 0.5f, kButtonWidth - 1.0f,
+                              kButtonHeight - 1.0f, 9.0f, p.accent, 1.0f);
+    paint::DrawTextAt(graphics, L"保存", fonts.optionBold, p.accent,
+                      saveLeft + kButtonWidth / 2.0f, buttonsTop + 22.0f, paint::HAlign::Center);
+    addHit(saveLeft, buttonsTop, saveLeft + kButtonWidth, buttonsTop + kButtonHeight,
+           kHitVntEditorSave, 0);
 }
 
 }  // namespace wm

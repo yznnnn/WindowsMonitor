@@ -3,9 +3,11 @@
 #include "core/app_settings.h"
 #include "core/history.h"
 #include "core/metrics.h"
+#include "core/vnt_types.h"
 
 #include <windows.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -22,6 +24,7 @@ enum class FlyoutPage {
     Memory,
     Gpu,
     Network,
+    Vnt,
     Self,
     Settings,
 };
@@ -49,6 +52,33 @@ struct InterfaceMetricEditorState {
     InterfaceMetric ipv6;
 };
 
+// Text fields of the VNT profile editor in display order.
+enum class VntEditField : int {
+    Name = 0,
+    Servers,
+    NetworkCode,
+    Password,
+    DeviceName,
+    Ip,
+    Mtu,
+    Count,
+};
+
+constexpr int kVntEditorFieldCount = static_cast<int>(VntEditField::Count);
+
+// In-flyout VNT profile editor (new / edit). Like the metric editor the window
+// owns the transient text state; App validates and persists on submit.
+struct VntProfileEditorState {
+    bool active = false;
+    bool isNew = true;
+    std::wstring id;
+    VntDeviceMode mode = VntDeviceMode::Tun;
+    bool autoConnect = false;
+    std::array<std::wstring, static_cast<std::size_t>(kVntEditorFieldCount)> fields;
+    int focus = 0;
+    std::wstring error;
+};
+
 class Flyout {
 public:
     explicit Flyout(HINSTANCE instance, HWND owner = nullptr);
@@ -59,11 +89,12 @@ public:
 
     bool EnsureCreated();
     void Show(const Snapshot& snapshot, bool paused, const SampleHistory& history,
-              const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme,
-              const RECT& anchor, bool anchorValid);
+              const UiSettings& settings, const HardwareInfo* hardware, const VntSnapshot* vnt,
+              bool lightTheme, const RECT& anchor, bool anchorValid);
     void Hide();
     void Update(const Snapshot& snapshot, bool paused, const SampleHistory& history,
-                const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme);
+                const UiSettings& settings, const HardwareInfo* hardware, const VntSnapshot* vnt,
+                bool lightTheme);
     bool IsVisible() const;
 
 private:
@@ -82,17 +113,27 @@ private:
     void HandleMouseLeave();
     void HandleClick(int x, int y);
     int HitTestLogical(float lx, float ly) const;
-    float NetworkMaxScroll() const;
-    void ClampNetworkScroll();
-    void ScrollNetwork(float delta);
+    bool PageScrolls() const;
+    float ContentMaxScroll() const;
+    void ClampContentScroll();
+    void ScrollContent(float delta);
     void Navigate(FlyoutPage page, int gpuIndex = -1);
     void GoBack();
+    void UpdateVntWatch();
     void PostAction(int action, int value = 0);
     void OpenInterfaceMetricEditor(std::size_t networkIndex);
     void CancelInterfaceMetricEditor();
     void SubmitInterfaceMetricEditor();
     void RestoreAutomaticInterfaceMetric();
     void SendInterfaceMetricRequest(std::optional<std::uint32_t> metric);
+    void OpenNewVntProfileEditor();
+    void OpenVntProfileEditor(std::size_t entryIndex);
+    void CancelVntProfileEditor();
+    void CloseVntProfileEditor();
+    void SubmitVntProfileEditor();
+    void SendVntProfileRequest(const VntProfile& profile);
+    void HandleVntEditorChar(wchar_t character);
+    void MoveVntEditorFocus(int delta);
     double GapThresholdSeconds() const;
 
     HINSTANCE instance_ = nullptr;
@@ -103,6 +144,7 @@ private:
     const SampleHistory* history_ = nullptr;
     UiSettings settings_{};
     const HardwareInfo* hardware_ = nullptr;
+    const VntSnapshot* vnt_ = nullptr;
     bool lightTheme_ = true;
     bool paused_ = false;
     FlyoutPage page_ = FlyoutPage::Main;
@@ -117,8 +159,10 @@ private:
     int hoverCommand_ = 0;
     int hoverValue_ = 0;
     bool trackingMouse_ = false;
-    float networkScroll_ = 0.0f;
+    float contentScroll_ = 0.0f;
+    bool vntWatchPosted_ = false;
     InterfaceMetricEditorState metricEditor_;
+    VntProfileEditorState vntEditor_;
 };
 
 }  // namespace wm

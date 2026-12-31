@@ -2,6 +2,7 @@
 #include "platform/win32_utils.h"
 #include "core/secure_storage.h"
 #include "core/temperature_payload.h"
+#include "vnt/vnt_payload.h"
 #include "wm_version.h"
 
 #include <windows.h>
@@ -171,6 +172,16 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
                 return 1;
             }
             WriteStandardOutput(helper + L"\n");
+            return 0;
+        }
+        if (argument == L"--prepare-vnt") {
+            std::wstring error;
+            const std::wstring service = wm::vnt::EnsureVntPayload(&error);
+            if (service.empty()) {
+                WriteStandardOutput((error.empty() ? L"无法准备 VNT 服务" : error) + L"\n");
+                return 1;
+            }
+            WriteStandardOutput(service + L"\n");
             return 0;
         }
     }

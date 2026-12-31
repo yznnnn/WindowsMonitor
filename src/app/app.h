@@ -3,17 +3,24 @@
 #include "core/app_settings.h"
 #include "core/history.h"
 #include "core/metrics.h"
+#include "core/vnt_types.h"
 
 #include <windows.h>
 
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace wm {
 
 namespace ui {
 struct NetworkMetricRequest;
+struct VntProfileRequest;
+}
+
+namespace vnt {
+class VntClient;
 }
 
 class Flyout;
@@ -42,6 +49,7 @@ private:
     static constexpr UINT kTaskbarBarClickMessage = WM_APP + 6;
     static constexpr UINT kAutostartQueryDoneMessage = WM_APP + 11;
     static constexpr UINT kAutostartOpDoneMessage = WM_APP + 12;
+    static constexpr UINT kVntStateMessage = WM_APP + 15;
     static constexpr UINT kTrayIconId = 1;
     static constexpr UINT_PTR kHardwareReadyTimerId = 1;
     static constexpr UINT_PTR kTemperatureWatchdogTimerId = 2;
@@ -68,6 +76,12 @@ private:
     void HandleUiAction(int action, int value);
     LRESULT HandleNetworkMetricRequest(const ui::NetworkMetricRequest& request);
     void RefreshFlyout();
+    void RefreshVntState();
+    void HandleVntProfileRequest(ui::VntProfileRequest& request);
+    void HandleVntConnect(int index, bool restart);
+    void HandleVntDisconnect(int index);
+    void HandleVntDelete(int index);
+    std::wstring NextVntProfileId() const;
     void StartAutostartStatusQuery();
     void LaunchAutostartChange(bool target, std::uint64_t generation);
     void EnsureTemperatureWatchdog();
@@ -91,6 +105,9 @@ private:
     std::unique_ptr<Flyout> flyout_;
     std::unique_ptr<TaskbarBar> taskbarBar_;
     std::unique_ptr<TemperatureClient> temperature_;
+    std::unique_ptr<vnt::VntClient> vntClient_;
+    std::vector<VntProfile> vntProfiles_;
+    VntSnapshot vntSnapshot_;
 
     ULONG_PTR gdiplusToken_ = 0;
     bool gdiplusStarted_ = false;

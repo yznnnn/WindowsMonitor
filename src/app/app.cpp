@@ -15,6 +15,10 @@
 #include "core/settings_update.h"
 #include "core/temperature_client.h"
 #include "core/tray_tooltip.h"
+#include "core/vnt_profile.h"
+#include "core/vnt_state.h"
+#include "vnt/vnt_client.h"
+#include "vnt/vnt_store.h"
 #include "wm_version.h"
 
 #include <objidl.h>
@@ -401,12 +405,26 @@ bool App::Initialize() {
         EnsureTemperatureWatchdog();
     }
     RefreshTemperatureState();
+    vnt::LoadVntProfiles(vntProfiles_, nullptr);
+    vntClient_ = std::make_unique<vnt::VntClient>(window_, kVntStateMessage);
+    vntClient_->SetProfiles(vntProfiles_);
+    vntClient_->Start();
+    RefreshVntState();
+    for (const VntProfile& profile : vntProfiles_) {
+        if (profile.autoConnect && vntClient_) {
+            vntClient_->RequestStart(profile);
+        }
+    }
     UpdateBarsAndDetails();
     StartAutostartStatusQuery();
     return true;
 }
 
 void App::Cleanup() {
+    if (vntClient_) {
+        vntClient_->Stop();
+        vntClient_.reset();
+    }
     if (temperatureWatchdogActive_ && window_ != nullptr) {
         KillTimer(window_, kTemperatureWatchdogTimerId);
         temperatureWatchdogActive_ = false;
@@ -526,6 +544,19 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             return ERROR_INVALID_PARAMETER;
         }
+
+        case ui::kVntProfileMessage: {
+            auto* request = reinterpret_cast<ui::VntProfileRequest*>(lParam);
+            if (request != nullptr) {
+                HandleVntProfileRequest(*request);
+                return request->ok ? 1 : 0;
+            }
+            return 0;
+        }
+
+        case kVntStateMessage:
+            RefreshVntState();
+            return 0;
 
         case kAutostartQueryDoneMessage:
             if (!autostartKnown_ && autostartState_) {
@@ -734,8 +765,8 @@ void App::ShowFlyout(const RECT* anchorOverride) {
     } else {
         anchor = GetTrayAnchor(anchorValid);
     }
-    flyout_->Show(latest_, paused_, history_, uiSettings_, CurrentHardwareInfo(), lightPanelTheme_,
-                  anchor, anchorValid);
+    flyout_->Show(latest_, paused_, history_, uiSettings_, CurrentHardwareInfo(), &vntSnapshot_,
+                  lightPanelTheme_, anchor, anchorValid);
     UpdateBarsAndDetails();
 }
 
@@ -1010,8 +1041,121 @@ void App::RefreshTemperatureState() {
 void App::RefreshFlyout() {
     if (flyout_ && flyout_->IsVisible()) {
         flyout_->Update(latest_, paused_, history_, uiSettings_, CurrentHardwareInfo(),
-                        lightPanelTheme_);
+                        &vntSnapshot_, lightPanelTheme_);
     }
+}
+
+void App::RefreshVntState() {
+    if (!vntClient_) {
+        return;
+    }
+    vntSnapshot_ = BuildVntSnapshot(vntProfiles_, vntClient_->Latest());
+    RefreshFlyout();
+}
+
+std::wstring App::NextVntProfileId() const {
+    for (;;) {
+        const std::wstring candidate = vnt::NewVntProfileId();
+        bool exists = false;
+        for (const VntProfile& profile : vntProfiles_) {
+            if (profile.id == candidate) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            return candidate;
+        }
+    }
+}
+
+void App::HandleVntProfileRequest(ui::VntProfileRequest& request) {
+    VntProfile profile = request.profile;
+    if (profile.id.empty()) {
+        profile.id = NextVntProfileId();
+    }
+    const VntProfileValidation validation = ValidateVntProfile(profile);
+    if (!validation.ok) {
+        request.ok = false;
+        request.error = validation.error;
+        return;
+    }
+    std::vector<VntProfile> updated = vntProfiles_;
+    bool replaced = false;
+    for (VntProfile& existing : updated) {
+        if (existing.id == profile.id) {
+            existing = profile;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced) {
+        updated.push_back(profile);
+    }
+    std::wstring saveError;
+    if (!vnt::SaveVntProfiles(updated, &saveError)) {
+        request.ok = false;
+        request.error = saveError.empty() ? L"无法保存组网配置" : saveError;
+        return;
+    }
+    vntProfiles_ = std::move(updated);
+    request.ok = true;
+    request.error.clear();
+    if (vntClient_) {
+        vntClient_->SetProfiles(vntProfiles_);
+    }
+    RefreshVntState();
+}
+
+void App::HandleVntConnect(int index, bool restart) {
+    if (!vntClient_ || index < 0 || static_cast<std::size_t>(index) >= vntProfiles_.size()) {
+        return;
+    }
+    const VntProfile profile = vntProfiles_[static_cast<std::size_t>(index)];
+    if (restart) {
+        vntClient_->RequestRestart(profile);
+    } else {
+        vntClient_->RequestStart(profile);
+    }
+    RefreshVntState();
+}
+
+void App::HandleVntDisconnect(int index) {
+    if (!vntClient_ || index < 0 || static_cast<std::size_t>(index) >= vntProfiles_.size()) {
+        return;
+    }
+    vntClient_->RequestStop(vntProfiles_[static_cast<std::size_t>(index)].id);
+    RefreshVntState();
+}
+
+void App::HandleVntDelete(int index) {
+    if (!vntClient_ || index < 0 || static_cast<std::size_t>(index) >= vntProfiles_.size()) {
+        return;
+    }
+    const VntProfile& profile = vntProfiles_[static_cast<std::size_t>(index)];
+    const std::wstring prompt =
+        L"删除组网配置「" + (profile.name.empty() ? profile.id : profile.name) + L"」？";
+    if (MessageBoxW(window_, prompt.c_str(), L"WindowsMonitor",
+                    MB_YESNO | MB_ICONQUESTION) != IDYES) {
+        return;
+    }
+    const std::wstring id = profile.id;
+    std::vector<VntProfile> updated;
+    for (const VntProfile& existing : vntProfiles_) {
+        if (existing.id != id) {
+            updated.push_back(existing);
+        }
+    }
+    std::wstring saveError;
+    if (!vnt::SaveVntProfiles(updated, &saveError)) {
+        MessageBoxW(window_,
+                    saveError.empty() ? L"无法保存组网配置" : saveError.c_str(),
+                    L"WindowsMonitor", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    vntProfiles_ = std::move(updated);
+    vntClient_->RequestDelete(id);
+    RefreshVntState();
 }
 
 const HardwareInfo* App::CurrentHardwareInfo() const {
@@ -1117,6 +1261,27 @@ void App::HandleUiAction(int action, int value) {
     if (requested == ui::Action::FlyoutHidden) {
         UpdateBarsAndDetails();
         return;
+    }
+    switch (requested) {
+        case ui::Action::VntConnect:
+            HandleVntConnect(value, false);
+            return;
+        case ui::Action::VntRestart:
+            HandleVntConnect(value, true);
+            return;
+        case ui::Action::VntDisconnect:
+            HandleVntDisconnect(value);
+            return;
+        case ui::Action::VntDelete:
+            HandleVntDelete(value);
+            return;
+        case ui::Action::VntWatch:
+            if (vntClient_) {
+                vntClient_->SetWatchActive(value != 0);
+            }
+            return;
+        default:
+            break;
     }
 
     const std::optional<UiSettingField> field = ui::SettingFieldForAction(requested);

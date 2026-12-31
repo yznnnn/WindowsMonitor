@@ -1,5 +1,6 @@
 #include "ui/flyout_render_internal.h"
 
+#include "core/vnt_state.h"
 #include "wm_version.h"
 
 #include <strsafe.h>
@@ -494,7 +495,7 @@ void DrawNetworkDetail(RenderContext& c) {
     g.SetClip(RectF(0.0f, kScrollViewportTop, kLogicalWidth,
                     std::max(0.0f, panelHeight - kScrollViewportTop)),
               Gdiplus::CombineModeReplace);
-    g.TranslateTransform(0.0f, -c.networkScroll);
+    g.TranslateTransform(0.0f, -c.contentScroll);
 
     // Download and upload share one row above the adapter list.
     DrawGraphCard(c, kCardLeft, kNetworkGraphTop, kNetworkGraphWidth, kNetworkGraphHeight, L"下载",
@@ -573,13 +574,177 @@ void DrawNetworkDetail(RenderContext& c) {
             std::clamp(trackHeight * viewportHeight / contentSpan, 36.0f, trackHeight);
         const float thumbTop =
             trackTop + (trackHeight - thumbHeight) *
-                           std::clamp(c.networkScroll / maxScroll, 0.0f, 1.0f);
+                           std::clamp(c.contentScroll / maxScroll, 0.0f, 1.0f);
         paint::FillRoundedRect(g, 501.0f, trackTop, 3.0f, trackHeight, 1.5f,
                                WithAlpha(p.muted, 48));
         paint::FillRoundedRect(g, 500.0f, thumbTop, 5.0f, thumbHeight, 2.5f,
                                WithAlpha(p.mid, 190));
     }
 }
+namespace {
+
+// VNT detail geometry (DIP).
+constexpr float kVntSectionBaseline = 68.0f;
+constexpr float kVntListTop = 82.0f;
+constexpr float kVntProfileCardHeight = 116.0f;
+constexpr float kVntProfileCardGap = 8.0f;
+constexpr float kVntEmptyCardHeight = 88.0f;
+constexpr float kVntNewButtonHeight = 44.0f;
+constexpr float kVntDetailBottomPadding = 24.0f;
+
+void DrawVntSmallButton(RenderContext& c, float left, float top, float width, float height,
+                        const std::wstring& label, int command, int value, bool primary,
+                        bool danger = false) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    const Color ink = primary ? p.accent : (danger ? p.hot : p.mid);
+    paint::FillRoundedRect(g, left, top, width, height, 9.0f,
+                           primary ? WithAlpha(p.accent, 26)
+                                   : (danger ? WithAlpha(p.hot, 18) : p.soft));
+    paint::DrawRoundedOutline(g, left + 0.5f, top + 0.5f, width - 1.0f, height - 1.0f, 9.0f,
+                              primary ? WithAlpha(p.accent, 120)
+                                      : (danger ? WithAlpha(p.hot, 110) : p.rule),
+                              1.0f);
+    paint::DrawTextAt(g, label, f.small, ink, left + width / 2.0f, top + 18.8f,
+                      paint::HAlign::Center);
+    FlyoutHitTarget hit;
+    hit.left = left;
+    hit.top = top;
+    hit.right = left + width;
+    hit.bottom = top + height;
+    hit.command = command;
+    hit.value = value;
+    c.hits.push_back(hit);
+}
+
+void DrawVntProfileCard(RenderContext& c, const VntEntry& entry, std::size_t index, float y) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    DrawCard(c, kCardLeft, y, kCardWidth, kVntProfileCardHeight);
+    const Color phaseColor = VntPhaseColor(p, entry.status.phase);
+    SolidBrush dot(phaseColor);
+    g.FillEllipse(&dot, 33.0f - 4.0f, y + 22.0f - 4.0f, 8.0f, 8.0f);
+
+    const std::wstring badge = VntPhaseText(entry.status.phase);
+    const float badgeWidth = paint::MeasureText(g, badge, f.small) + 20.0f;
+    const float badgeLeft = 482.0f - badgeWidth;
+    paint::FillRoundedRect(g, badgeLeft, y + 11.0f, badgeWidth, 22.0f, 11.0f,
+                           WithAlpha(phaseColor, 24));
+    paint::DrawTextAt(g, badge, f.small, phaseColor, 472.0f, y + 26.0f, paint::HAlign::Right);
+
+    const std::wstring name = entry.profile.name.empty() ? entry.profile.id : entry.profile.name;
+    const float nameMax = std::max(40.0f, badgeLeft - 12.0f - 50.0f);
+    paint::DrawTextAt(g, paint::Ellipsize(g, name, f.cardTitle, nameMax), f.cardTitle, p.white,
+                      50.0f, y + 27.0f);
+    paint::DrawTextAt(g, paint::Ellipsize(g, FormatVntInfoLine(entry), f.model, 446.0f),
+                      f.model, VntInfoColor(p, entry), 34.0f, y + 52.0f);
+
+    const bool active = VntPhaseActive(entry.status.phase);
+    constexpr float buttonTop = 74.0f;
+    constexpr float buttonHeight = 28.0f;
+    DrawVntSmallButton(c, 30.0f, y + buttonTop, 72.0f, buttonHeight, active ? L"停止" : L"连接",
+                       active ? kHitVntDisconnect : kHitVntConnect, static_cast<int>(index), true);
+    if (active || entry.status.configChanged) {
+        DrawVntSmallButton(c, 110.0f, y + buttonTop, 56.0f, buttonHeight, L"重启",
+                           kHitVntRestart, static_cast<int>(index), false);
+    }
+    DrawVntSmallButton(c, 430.0f, y + buttonTop, 52.0f, buttonHeight, L"删除", kHitVntDelete,
+                       static_cast<int>(index), false, true);
+    DrawVntSmallButton(c, 370.0f, y + buttonTop, 52.0f, buttonHeight, L"编辑", kHitVntEdit,
+                       static_cast<int>(index), false);
+}
+
+}  // namespace
+
+float VntDetailContentBottom(const VntSnapshot* vnt) {
+    const std::size_t count = vnt != nullptr ? vnt->entries.size() : 0;
+    float y = kVntListTop;
+    if (count == 0) {
+        y += kVntEmptyCardHeight + kVntProfileCardGap;
+    } else {
+        y += static_cast<float>(count) * (kVntProfileCardHeight + kVntProfileCardGap);
+    }
+    return y + kVntNewButtonHeight + kVntDetailBottomPadding;
+}
+
+void DrawVntDetail(RenderContext& c) {
+    Graphics& g = c.g;
+    UiFonts& f = c.fonts;
+    const Palette& p = c.p;
+    static const std::vector<VntEntry> kEmptyEntries;
+    const std::vector<VntEntry>& entries = c.vnt != nullptr ? c.vnt->entries : kEmptyEntries;
+    const float contentBottom = VntDetailContentBottom(c.vnt);
+    const float panelHeight = c.panelHeight;
+
+    const GraphicsState viewportState = g.Save();
+    g.SetClip(RectF(0.0f, kScrollViewportTop, kLogicalWidth,
+                    std::max(0.0f, panelHeight - kScrollViewportTop)),
+              Gdiplus::CombineModeReplace);
+    g.TranslateTransform(0.0f, -c.contentScroll);
+
+    std::size_t online = 0;
+    for (const VntEntry& entry : entries) {
+        online += entry.status.phase == VntPhase::Online ? 1 : 0;
+    }
+    const std::wstring tail =
+        entries.empty() ? std::wstring()
+                        : L"在线 " + std::to_wstring(online) + L" / " +
+                              std::to_wstring(entries.size());
+    DrawSection(c, kVntSectionBaseline, L"组网配置", tail);
+
+    float y = kVntListTop;
+    if (entries.empty()) {
+        DrawCard(c, kCardLeft, y, kCardWidth, kVntEmptyCardHeight);
+        paint::DrawTextAt(g, L"暂无组网配置", f.cardTitle, p.white, 34.0f, y + 34.0f);
+        const bool serviceError = c.vnt != nullptr && !c.vnt->serviceError.empty();
+        const std::wstring hint =
+            serviceError ? c.vnt->serviceError : L"新建配置后即可与其他设备组网";
+        paint::DrawTextAt(g, paint::Ellipsize(g, hint, f.model, 444.0f), f.model,
+                          serviceError ? p.hot : p.muted, 34.0f, y + 60.0f);
+        y += kVntEmptyCardHeight + kVntProfileCardGap;
+    } else {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            DrawVntProfileCard(c, entries[i], i, y);
+            y += kVntProfileCardHeight + kVntProfileCardGap;
+        }
+    }
+
+    paint::FillRoundedRect(g, kCardLeft, y, kCardWidth, kVntNewButtonHeight, 12.0f,
+                           WithAlpha(p.accent, 18));
+    paint::DrawRoundedOutline(g, kCardLeft + 0.5f, y + 0.5f, kCardWidth - 1.0f,
+                              kVntNewButtonHeight - 1.0f, 12.0f, WithAlpha(p.accent, 120), 1.0f);
+    paint::DrawTextAt(g, L"+ 新建组网配置", f.optionBold, p.accent, kLogicalWidth / 2.0f,
+                      y + 27.5f, paint::HAlign::Center);
+    FlyoutHitTarget newHit;
+    newHit.left = kCardLeft;
+    newHit.top = y;
+    newHit.right = kCardLeft + kCardWidth;
+    newHit.bottom = y + kVntNewButtonHeight;
+    newHit.command = kHitVntNew;
+    c.hits.push_back(newHit);
+
+    g.Restore(viewportState);
+
+    const float maxScroll = std::max(0.0f, contentBottom - panelHeight);
+    if (maxScroll > 0.0f) {
+        const float trackTop = 64.0f;
+        const float trackHeight = std::max(1.0f, panelHeight - 80.0f);
+        const float viewportHeight = panelHeight - kScrollViewportTop;
+        const float contentSpan = std::max(1.0f, contentBottom - kScrollViewportTop);
+        const float thumbHeight =
+            std::clamp(trackHeight * viewportHeight / contentSpan, 36.0f, trackHeight);
+        const float thumbTop =
+            trackTop + (trackHeight - thumbHeight) *
+                           std::clamp(c.contentScroll / maxScroll, 0.0f, 1.0f);
+        paint::FillRoundedRect(g, 501.0f, trackTop, 3.0f, trackHeight, 1.5f,
+                               WithAlpha(p.muted, 48));
+        paint::FillRoundedRect(g, 500.0f, thumbTop, 5.0f, thumbHeight, 2.5f,
+                               WithAlpha(p.mid, 190));
+    }
+}
+
 void DrawSelfDetail(RenderContext& c) {
     Graphics& g = c.g;
     UiFonts& f = c.fonts;
@@ -695,14 +860,15 @@ void DrawSettingsDetail(RenderContext& c) {
                       paint::HAlign::Right);
     paint::DrawIcon(g, paint::Icon::ArrowRight, 471.0f, 549.0f, 14.0f, p.mid);
 }
-float FlyoutPanelHeight(const Snapshot& snapshot, const HardwareInfo* hardware, FlyoutPage page,
-                        int detailGpu, std::size_t gpuRowSlots) {
+float FlyoutPanelHeight(const Snapshot& snapshot, const HardwareInfo* hardware,
+                        const VntSnapshot* vnt, FlyoutPage page, int detailGpu,
+                        std::size_t gpuRowSlots) {
     switch (page) {
         case FlyoutPage::Main: {
             const std::size_t rows = std::max<std::size_t>(1, gpuRowSlots);
             return kHeaderHeight + kPrimaryHeight + 10.0f +
                    static_cast<float>(rows) * kGpuRowHeight + 10.0f + kNetworkHeight +
-                   kFooterHeight;
+                   kVntCardGap + VntMainCardHeight(vnt) + kFooterHeight;
         }
         case FlyoutPage::Cpu:
             return CpuDetailHeight(snapshot);
@@ -712,6 +878,8 @@ float FlyoutPanelHeight(const Snapshot& snapshot, const HardwareInfo* hardware, 
             return GpuDetailHeight(snapshot, detailGpu);
         case FlyoutPage::Network:
             return std::min(kDetailMaxHeight, NetworkContentBottom(snapshot));
+        case FlyoutPage::Vnt:
+            return std::min(kDetailMaxHeight, VntDetailContentBottom(vnt));
         case FlyoutPage::Self:
             return SelfDetailHeight();
         case FlyoutPage::Settings:
@@ -722,6 +890,10 @@ float FlyoutPanelHeight(const Snapshot& snapshot, const HardwareInfo* hardware, 
 
 float NetworkMaximumScroll(const Snapshot& snapshot, float panelHeight) {
     return std::max(0.0f, NetworkContentBottom(snapshot) - panelHeight);
+}
+
+float VntMaximumScroll(const VntSnapshot* vnt, float panelHeight) {
+    return std::max(0.0f, VntDetailContentBottom(vnt) - panelHeight);
 }
 
 }  // namespace wm

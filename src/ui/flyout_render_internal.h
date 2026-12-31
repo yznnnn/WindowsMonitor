@@ -151,14 +151,16 @@ struct RenderContext {
     const SampleHistory& history;
     const UiSettings& settings;
     const HardwareInfo* hardware = nullptr;
+    const VntSnapshot* vnt = nullptr;
     bool paused = false;
     bool light = true;
     int detailGpu = 0;
     std::size_t gpuRowSlots = 1;
     std::vector<FlyoutHitTarget>& hits;
     double gapSeconds = 2.5;
-    float networkScroll = 0.0f;
+    float contentScroll = 0.0f;
     float panelHeight = kDetailMaxHeight;
+    const VntProfileEditorState* vntEditor = nullptr;
 };
 
 struct InfoRow {
@@ -181,11 +183,29 @@ void DrawGraphCard(RenderContext& c, float x, float y, float width, float height
                    const std::vector<HistoryReading>& series, double maxValue,
                    const std::wstring& maxLabel);
 
+void DrawVntCard(RenderContext& c, float top);
 void DrawCpuDetail(RenderContext& c);
 void DrawRamDetail(RenderContext& c);
 void DrawGpuDetail(RenderContext& c);
 void DrawNetworkDetail(RenderContext& c);
+void DrawVntDetail(RenderContext& c);
 void DrawSelfDetail(RenderContext& c);
 void DrawSettingsDetail(RenderContext& c);
+
+// Shared VNT status presentation helpers (flyout_render.cpp).
+const wchar_t* VntPhaseText(VntPhase phase);
+Gdiplus::Color VntPhaseColor(const Palette& p, VntPhase phase);
+std::wstring FormatVntInfoLine(const VntEntry& entry);
+Gdiplus::Color VntInfoColor(const Palette& p, const VntEntry& entry);
+
+// VNT main-page card measurement.
+float VntMainCardHeight(const VntSnapshot* vnt);
+// VNT detail-page content bottom (for scroll range and panel height).
+float VntDetailContentBottom(const VntSnapshot* vnt);
+
+// In-flyout VNT profile editor overlay (drawn instead of the page when active).
+void DrawVntProfileEditor(Graphics& graphics, UiFonts& fonts, const Palette& p,
+                          const VntProfileEditorState& editor,
+                          std::vector<FlyoutHitTarget>& hits, float panelHeight);
 
 }  // namespace wm

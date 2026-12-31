@@ -3,12 +3,14 @@ add_executable(WindowsMonitor WIN32
   app.cpp
   "${WM_VERSION_RESOURCE}"
   "${WM_UI_RESOURCE}"
+  "${WM_VNT_RESOURCE}"
 )
 
 target_link_libraries(WindowsMonitor PRIVATE
   wm_ui
   wm_platform
   wm_collectors
+  wm_vnt
   wm_model
   user32
   gdi32

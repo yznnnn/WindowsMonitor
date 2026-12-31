@@ -6,7 +6,7 @@
 
 > 截图来自 0.3.6 深色主题主面板；为保护隐私，图中的 IPv4/IPv6 地址已替换为文档示例地址。
 
-当前版本 `0.5.1` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.5.1-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
+当前版本 `0.5.2` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.5.2-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
 
 ## 当前功能
 
@@ -68,7 +68,7 @@ ctest --preset ninja-release
 
 构建输出不再包含散放的 `WindowsMonitor.SensorHost.exe` 和依赖 DLL：辅助进程加 12 个 DLL 作为 RCDATA 资源内嵌在 `WindowsMonitor.exe`（以及 `wm_temp_probe.exe`）中；编译后的辅助进程和 DLL 中间文件在 `out\build\ninja-release\sensorhost`。构建中间文件仍在各构建树内。MSVC 多配置生成器同样把可执行文件放到 `out\build\vs2022\bin`。
 
-主程序带 Windows 版本资源和 `requireAdministrator` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.5.1.0` 和 `ProductVersion` `0.5.1`。`WindowsMonitor.exe --version` 会先请求 UAC，确认后在已连接的终端输出 `WindowsMonitor 0.5.1`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
+主程序带 Windows 版本资源和 `requireAdministrator` manifest，可以直接在资源管理器“属性→详细信息”看到 `FileVersion` `0.5.2.0` 和 `ProductVersion` `0.5.2`。`WindowsMonitor.exe --version` 会先请求 UAC，确认后在已连接的终端输出 `WindowsMonitor 0.5.2`；托盘右键菜单“关于 WindowsMonitor”和详情弹窗标题也显示版本号。`--prepare-temperature` 仅供发布脚本解包并校验温度载荷。
 
 ## 发布
 
@@ -76,16 +76,16 @@ ctest --preset ninja-release
 
 ```powershell
 $env:Path = "C:\path\to\w64devkit\bin;$env:Path"
-git tag -a v0.5.1 -m "WindowsMonitor 0.5.1"
+git tag -a v0.5.2 -m "WindowsMonitor 0.5.2"
 pwsh -File .\tools\release.ps1
 ```
 
 脚本使用独立的 `out\release` 目录，强制内嵌温度载荷，构建并运行测试，检查 exe 的版本资源、`requireAdministrator` manifest 和 DLL 导入表（所有导入必须来自 `%SystemRoot%\System32`），再把单个 exe 放进空目录，以 `RunAsInvoker` 兼容层执行 `--version`、`--prepare-temperature` 冒烟测试（避开 UAC 阻断），最后写入：
 
-- `release\0.5.1\WindowsMonitor-0.5.1-win-x64.exe`：主程序可执行文件（内嵌第三方许可声明，可在“关于”弹窗查看）；
-- `release\0.5.1\SHA256SUMS`：该 exe 的 SHA-256；
-- `release\0.5.1\WindowsMonitor-0.5.1-win-x64.release.json`：版本、commit、工具链、导入表等来源信息；
-- `release\0.5.1\WindowsMonitor-0.5.1-win-x64-licenses.zip`、`release\0.5.1\LICENSE`、`release\0.5.1\THIRD_PARTY_NOTICES.md`：项目与第三方组件许可证附件（GitHub Release 推荐随附上传）。
+- `release\0.5.2\WindowsMonitor-0.5.2-win-x64.exe`：主程序可执行文件（内嵌第三方许可声明，可在“关于”弹窗查看）；
+- `release\0.5.2\SHA256SUMS`：该 exe 的 SHA-256；
+- `release\0.5.2\WindowsMonitor-0.5.2-win-x64.release.json`：版本、commit、工具链、导入表等来源信息；
+- `release\0.5.2\WindowsMonitor-0.5.2-win-x64-licenses.zip`、`release\0.5.2\LICENSE`、`release\0.5.2\THIRD_PARTY_NOTICES.md`：项目与第三方组件许可证附件（GitHub Release 推荐随附上传）。
 
 开发期间可加 `-AllowDirty` 跳过干净工作树和 tag 校验，仅作本地验证；脚本会打印警告并在元数据中标记 `dirty`。当前未配置代码签名，Windows 可能对新的未签名下载显示 SmartScreen 提示。完整流程、约束和待办见 [docs/release.md](docs/release.md)。
 

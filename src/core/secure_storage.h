@@ -101,8 +101,10 @@ inline bool IsCurrentProcessElevated() {
 // payload. 0x1200A9 = READ_CONTROL | SYNCHRONIZE | FILE_LIST_DIRECTORY |
 // FILE_READ_ATTRIBUTES | FILE_READ_EA | FILE_TRAVERSE.
 inline std::wstring AdminOnlyDirectorySddl() {
+    // SetSecurityInfo rejects OWNER_SECURITY_INFORMATION with a NULL owner
+    // (ERROR_INVALID_PARAMETER), so the owner must be part of the SDDL itself.
     const std::wstring sid = CurrentUserSidString();
-    std::wstring sddl = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    std::wstring sddl = L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
     if (!sid.empty()) {
         sddl += L"(A;OICI;0x1200A9;;;" + sid + L")";
     }

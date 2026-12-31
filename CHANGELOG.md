@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [0.5.2] - 2026-12-31
+
+### 修复
+
+- 修复管理员权限启动时 CPU/GPU 温度始终显示“无法设置安全目录权限”的问题：`AdminOnlyDirectorySddl()` 生成的 SDDL 缺少属主部分，而提权进程加固目录时会把 `OWNER_SECURITY_INFORMATION` 与 `NULL` 属主一并交给 `SetSecurityInfo`，Windows 直接返回 `ERROR_INVALID_PARAMETER`，导致 `%LOCALAPPDATA%\WindowsMonitor\runtime` 目录加固必然失败、温度辅助进程无法解包启动；SDDL 改为 `O:BAD:P(...)`，显式把属主设为 Administrators，与 `VerifySecureDirectory()` 对提权进程的属主校验保持一致。
+
 ## [0.5.1] - 2026-12-31
 
 ### 修复

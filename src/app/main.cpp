@@ -10,6 +10,7 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 
 namespace {
@@ -119,12 +120,26 @@ LONG CALLBACK CrashExceptionFilter(EXCEPTION_POINTERS* exceptionInfo) {
             HANDLE file = CreateFileW(dumpPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (file != INVALID_HANDLE_VALUE) {
-                MINIDUMP_EXCEPTION_INFORMATION mei{};
-                mei.ThreadId = GetCurrentThreadId();
-                mei.ExceptionPointers = exceptionInfo;
-                mei.ClientPointers = FALSE;
-                MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
+                // Load dbghelp on demand (from System32 only) so normal steady
+                // state neither imports nor maps it into the working set.
+                HMODULE dbghelp = LoadLibraryExW(L"dbghelp.dll", nullptr,
+                                                 LOAD_LIBRARY_SEARCH_SYSTEM32);
+                if (dbghelp != nullptr) {
+                    using WriteDumpProc = decltype(&MiniDumpWriteDump);
+                    const FARPROC addr = GetProcAddress(dbghelp, "MiniDumpWriteDump");
+                    WriteDumpProc writeDump = nullptr;
+                    static_assert(sizeof(writeDump) == sizeof(addr));
+                    std::memcpy(&writeDump, &addr, sizeof(writeDump));
+                    if (writeDump != nullptr) {
+                        MINIDUMP_EXCEPTION_INFORMATION mei{};
+                        mei.ThreadId = GetCurrentThreadId();
+                        mei.ExceptionPointers = exceptionInfo;
+                        mei.ClientPointers = FALSE;
+                        writeDump(GetCurrentProcess(), GetCurrentProcessId(), file,
                                   MiniDumpNormal, &mei, nullptr, nullptr);
+                    }
+                    FreeLibrary(dbghelp);
+                }
                 CloseHandle(file);
             }
             PruneCrashDumps(directory);
@@ -147,24 +162,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
         }
         if (argument == L"--prepare-temperature") {
             std::wstring error;
-            std::wstring helper = wm::EnsureTemperaturePayload(&error);
-            if (helper.empty() && !wm::secure::IsCurrentProcessElevated()) {
-                // Non-elevated smoke check (e.g. RunAsInvoker in release.ps1):
-                // if an Administrators-owned runtime root from an elevated run
-                // already holds a different hash, extract into a separate
-                // verification root instead of failing on root ACLs.
-                wchar_t localAppData[MAX_PATH]{};
-                if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr,
-                                               SHGFP_TYPE_CURRENT, localAppData))) {
-                    const std::wstring smokeRoot =
-                        std::wstring(localAppData) + L"\\WindowsMonitor\\runtime-smoke";
-                    std::wstring smokeError;
-                    helper = wm::EnsureTemperaturePayload(smokeRoot, &smokeError);
-                    if (!helper.empty()) {
-                        error.clear();
-                    }
-                }
-            }
+            const std::wstring helper =
+                wm::secure::IsCurrentProcessElevated()
+                    ? wm::EnsureTemperaturePayload(&error)
+                    : wm::EnsureTemperaturePayloadNonElevatedFallback(&error);
             if (helper.empty()) {
                 WriteStandardOutput((error.empty() ? L"无法准备温度辅助进程" : error) + L"\n");
                 return 1;

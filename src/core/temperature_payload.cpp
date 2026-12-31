@@ -277,7 +277,8 @@ bool ReplacePayloadContents(const fs::path& stagingDirectory,
 
 }  // namespace
 
-std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std::wstring* error) {
+std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std::wstring* error,
+                                      bool hardenRuntimeRoot) {
     if (error != nullptr) {
         error->clear();
     }
@@ -311,13 +312,14 @@ std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std:
     // it so a medium-integrity process can never write into it. Non-elevated
     // probes (for example --prepare-temperature under RunAsInvoker) apply the
     // same ACL after the initial payload has been placed inside.
-    if (elevated && !secure::EnsureSecureDirectory(runtime.wstring(), error)) {
+    if (elevated && hardenRuntimeRoot &&
+        !secure::EnsureSecureDirectory(runtime.wstring(), error)) {
         return {};
     }
 
     if (secure::VerifySecureDirectory(finalDirectory.wstring()) &&
         DirectoryMatches(finalDirectory, files) &&
-        secure::VerifySecureDirectory(runtime.wstring())) {
+        (!hardenRuntimeRoot || secure::VerifySecureDirectory(runtime.wstring()))) {
         for (const PayloadFile& file : files) {
             secure::ApplyAdminOnlyFileAcl((finalDirectory / file.name).wstring());
         }
@@ -329,7 +331,7 @@ std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std:
     // restore temporary owner-write (owner already holds implicit WRITE_DAC)
     // and lock it back down after installing. Once elevated runs transfer
     // ownership to Administrators this step fails for non-admins as intended.
-    if (!elevated) {
+    if (!elevated && hardenRuntimeRoot) {
         secure::GrantCurrentUserDirectoryRepairRights(runtime.wstring());
     }
 
@@ -413,7 +415,8 @@ std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std:
         }
     }
 
-    if (!installed || !secure::EnsureSecureDirectory(runtime.wstring(), nullptr) ||
+    if (!installed ||
+        (hardenRuntimeRoot && !secure::EnsureSecureDirectory(runtime.wstring(), nullptr)) ||
         !secure::ApplyAdminOnlyDirectoryAcl(finalDirectory.wstring()) ||
         !secure::VerifySecureDirectory(finalDirectory.wstring()) ||
         !DirectoryMatches(finalDirectory, files)) {
@@ -441,6 +444,25 @@ std::wstring EnsureTemperaturePayload(std::wstring* error) {
     std::wstring runtimeDirectory = localAppData;
     runtimeDirectory += L"\\WindowsMonitor\\runtime";
     return EnsureTemperaturePayload(runtimeDirectory, error);
+}
+
+std::wstring EnsureTemperaturePayloadNonElevatedFallback(std::wstring* error) {
+    std::wstring helper = EnsureTemperaturePayload(error);
+    if (!helper.empty() || secure::IsCurrentProcessElevated()) {
+        return helper;
+    }
+
+    wchar_t localAppData[MAX_PATH]{};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, nullptr,
+                                SHGFP_TYPE_CURRENT, localAppData))) {
+        return {};
+    }
+    // Root stays user-writable so subsequent non-elevated builds (which produce
+    // a fresh payload SHA-256 per compile) can extract alongside older ones;
+    // every payload subdirectory and file still gets admin-only write ACLs.
+    const std::wstring fallbackRoot =
+        std::wstring(localAppData) + L"\\WindowsMonitor\\runtime-unprivileged";
+    return EnsureTemperaturePayload(fallbackRoot, error, false);
 }
 
 }  // namespace wm

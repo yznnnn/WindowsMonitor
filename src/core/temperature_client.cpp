@@ -106,7 +106,10 @@ bool TemperatureClient::Start(bool elevate) {
     }
 
     std::wstring payloadError;
-    const std::wstring helper = EnsureTemperaturePayload(&payloadError);
+    // elevate=true (UAC elevation) must never use a user-writable fallback root.
+    const std::wstring helper =
+        !elevate ? EnsureTemperaturePayloadNonElevatedFallback(&payloadError)
+                 : EnsureTemperaturePayload(&payloadError);
     if (helper.empty()) {
         std::lock_guard<std::mutex> lock(stateMutex_);
         state_.status = payloadError.empty() ? L"无法准备温度辅助进程" : payloadError;
@@ -150,11 +153,22 @@ bool TemperatureClient::Start(bool elevate) {
         pipeSa.bInheritHandle = FALSE;
     }
 
+    SECURITY_ATTRIBUTES* saPtr =
+        pipeSa.lpSecurityDescriptor != nullptr ? &pipeSa : nullptr;
     pipe_ = CreateNamedPipeW(pipeName.c_str(),
-                             PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED |
+                             PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+                             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
                                  PIPE_REJECT_REMOTE_CLIENTS,
-                             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 0, 4096, 0,
-                             pipeSa.lpSecurityDescriptor != nullptr ? &pipeSa : nullptr);
+                             1, 0, 4096, 0, saPtr);
+    if (pipe_ == INVALID_HANDLE_VALUE || pipe_ == nullptr) {
+        // Some Windows builds reject PIPE_REJECT_REMOTE_CLIENTS with
+        // ERROR_INVALID_PARAMETER; the restrictive DACL and post-connect
+        // GetNamedPipeClientProcessId check still block remote clients.
+        pipe_ = CreateNamedPipeW(pipeName.c_str(),
+                                 PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+                                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 0, 4096,
+                                 0, saPtr);
+    }
     if (pipeSd != nullptr) {
         LocalFree(pipeSd);
     }

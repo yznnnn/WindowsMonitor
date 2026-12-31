@@ -147,7 +147,8 @@ inline bool ApplyAdminOnlyDirectoryAcl(const std::wstring& path) {
     return ApplyDirectorySddl(path, AdminOnlyDirectorySddl(), IsCurrentProcessElevated());
 }
 
-// 0x120089 = READ_CONTROL | SYNCHRONIZE | FILE_GENERIC_READ on a file.
+// 0x1200A9 = READ_CONTROL | SYNCHRONIZE | FILE_GENERIC_READ | FILE_EXECUTE on
+// a file: read and launch allowed, write/delete/change-acl denied for the user.
 inline bool ApplyAdminOnlyFileAcl(const std::wstring& path) {
     const std::wstring sid = CurrentUserSidString();
     if (sid.empty()) {
@@ -161,7 +162,7 @@ inline bool ApplyAdminOnlyFileAcl(const std::wstring& path) {
     }
     PSECURITY_DESCRIPTOR rawSd = nullptr;
     const std::wstring sddl =
-        L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x120089;;;" + sid + L")";
+        L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200A9;;;" + sid + L")";
     if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,
                                                              &rawSd, nullptr) == FALSE ||
         rawSd == nullptr) {

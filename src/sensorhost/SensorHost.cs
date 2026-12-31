@@ -61,16 +61,47 @@ namespace WindowsMonitor.SensorHost
             return first;
         }
 
-        private static void EmitTemperature(StreamWriter writer, string category, IHardware hardware,
+        private static bool EmitTemperature(StreamWriter writer, string category, IHardware hardware,
                                             ISensor sensor)
         {
             if (sensor == null || !sensor.Value.HasValue)
             {
-                return;
+                return false;
             }
             writer.WriteLine("temp\t" + category + "\t" + Clean(hardware.Name) + "\t" +
                              Clean(sensor.Name) + "\t" +
                              sensor.Value.Value.ToString("0.##", CultureInfo.InvariantCulture));
+            return true;
+        }
+
+        private static bool IsPawnIoInstalled()
+        {
+            // LibreHardwareMonitorLib 0.9.6 reads Intel/AMD CPU temperature
+            // through the signed PawnIO driver; without it no CPU sensor is
+            // exposed and the user needs to install PawnIO 2.2.0.
+            try
+            {
+                string drivers = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers");
+                return File.Exists(Path.Combine(drivers, "PawnIO.sys"));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string NoSensorStatus(bool elevated)
+        {
+            if (!IsPawnIoInstalled())
+            {
+                return "未读取到温度传感器：CPU 温度需安装 PawnIO 2.2.0 驱动";
+            }
+            if (!elevated)
+            {
+                return "未读取到温度传感器：需要以管理员权限运行";
+            }
+            return "未读取到温度传感器";
         }
 
         private static int Main(string[] args)
@@ -114,6 +145,7 @@ namespace WindowsMonitor.SensorHost
                             cycleTimer.Restart();
                             writer.WriteLine("begin");
                             writer.WriteLine("info\televated\t" + (elevated ? "1" : "0"));
+                            bool anyTemperature = false;
 
                             foreach (IHardware hardware in computer.Hardware)
                             {
@@ -144,7 +176,7 @@ namespace WindowsMonitor.SensorHost
                                     {
                                         sensor = PickTemperature(hardware, "Core Max", null);
                                     }
-                                    EmitTemperature(writer, "cpu", hardware, sensor);
+                                    anyTemperature |= EmitTemperature(writer, "cpu", hardware, sensor);
                                 }
                                 else if (hardware.HardwareType == HardwareType.GpuNvidia ||
                                          hardware.HardwareType == HardwareType.GpuAmd ||
@@ -152,10 +184,14 @@ namespace WindowsMonitor.SensorHost
                                 {
                                     ISensor sensor = PickTemperature(hardware, "GPU Core",
                                                                      "GPU Hot Spot");
-                                    EmitTemperature(writer, "gpu", hardware, sensor);
+                                    anyTemperature |= EmitTemperature(writer, "gpu", hardware, sensor);
                                 }
                             }
 
+                            if (!anyTemperature)
+                            {
+                                writer.WriteLine("status\t" + Clean(NoSensorStatus(elevated)));
+                            }
                             writer.WriteLine("end");
                             long elapsedMs = cycleTimer.ElapsedMilliseconds;
                             int sleepMs = (int)Math.Max(100L, 1000L - elapsedMs);

@@ -140,6 +140,17 @@ Snapshot Sampler::Latest() const {
     return buffer_.Read();
 }
 
+std::vector<Snapshot> Sampler::TakePending() {
+    std::lock_guard<std::mutex> lock(pendingMutex_);
+    std::vector<Snapshot> result;
+    result.reserve(pending_.size());
+    for (const Snapshot& snapshot : pending_) {
+        result.push_back(snapshot);
+    }
+    pending_.clear();
+    return result;
+}
+
 void Sampler::Run() {
     HANDLE timer = nullptr;
     try {
@@ -187,6 +198,16 @@ void Sampler::Run() {
                 Snapshot snapshot = TakeSample(state, needReset);
                 needReset = false;
                 buffer_.Write(snapshot);
+                {
+                    // Bounded backlog: a UI that never pumps cannot grow memory
+                    // without limit. Normal operation keeps at most a handful.
+                    constexpr std::size_t kMaxPending = 600;
+                    std::lock_guard<std::mutex> lock(pendingMutex_);
+                    if (pending_.size() >= kMaxPending) {
+                        pending_.pop_front();
+                    }
+                    pending_.push_back(snapshot);
+                }
                 if (notifyWindow_ != nullptr) {
                     PostMessageW(notifyWindow_, snapshotMessage_, 0, 0);
                 }

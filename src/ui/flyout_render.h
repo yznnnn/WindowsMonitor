@@ -86,7 +86,7 @@ struct FlyoutRenderInput {
     std::size_t gpuRowSlots = 1;
     bool paused = false;
     bool lightTheme = true;
-    double gapSeconds = 1.75;
+    double gapSeconds = 2.5;
     float networkScroll = 0.0f;
     int hoverCommand = 0;
     int hoverValue = 0;

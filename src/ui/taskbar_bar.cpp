@@ -830,20 +830,25 @@ void TaskbarBar::PaintBar(HWND window, HDC targetDc) {
             HBITMAP bitmap = CreateDIBSection(memoryDc, &bitmapInfo, DIB_RGB_COLORS, &bits,
                                               nullptr, 0);
             if (bitmap != nullptr && bits != nullptr) {
+                // The mask pass must survive until FlushGdiMaskTextPass has
+                // composited the queued text ops into bits; MaskPassGuard only
+                // cancels it on an early exit.
+                paint::BeginGdiMaskTextPass(static_cast<float>(bar->dpi) / 96.0f);
                 {
-                    Gdiplus::Bitmap image(width, height, width * 4, PixelFormat32bppPARGB,
-                                          static_cast<BYTE*>(bits));
-                    Gdiplus::Graphics graphics(&image);
-                    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-                    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-                    graphics.SetPageUnit(UnitPixel);
-                    paint::BeginGdiMaskTextPass(static_cast<float>(bar->dpi) / 96.0f);
                     MaskPassGuard maskGuard;
-                    DrawContent(graphics, width, height, bar->horizontal, paused_, bar->dpi,
-                                snapshot_, *history_, settings_, hardware_, lightTheme_, true);
-                    graphics.Flush();
+                    {
+                        Gdiplus::Bitmap image(width, height, width * 4, PixelFormat32bppPARGB,
+                                              static_cast<BYTE*>(bits));
+                        Gdiplus::Graphics graphics(&image);
+                        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+                        graphics.SetPageUnit(UnitPixel);
+                        DrawContent(graphics, width, height, bar->horizontal, paused_, bar->dpi,
+                                    snapshot_, *history_, settings_, hardware_, lightTheme_, true);
+                        graphics.Flush();
+                    }
+                    paint::FlushGdiMaskTextPass(bits, width, height);
                 }
-                paint::FlushGdiMaskTextPass(bits, width, height);
                 const HGDIOBJ oldBitmap = SelectObject(memoryDc, bitmap);
                 SIZE size{width, height};
                 POINT source{0, 0};
@@ -889,20 +894,24 @@ void PaintTaskbarForPreview(Gdiplus::Graphics& graphics, int pixelWidth, int pix
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
     graphics.SetPageUnit(UnitPixel);
     std::vector<std::uint8_t> bits(static_cast<std::size_t>(pixelWidth) * pixelHeight * 4);
+    paint::BeginGdiMaskTextPass(static_cast<float>(dpi) / 96.0f);
+    {
+        MaskPassGuard maskGuard;
+        {
+            Gdiplus::Bitmap image(pixelWidth, pixelHeight, pixelWidth * 4, PixelFormat32bppPARGB,
+                                  bits.data());
+            Gdiplus::Graphics preview(&image);
+            preview.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            preview.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+            preview.SetPageUnit(UnitPixel);
+            DrawContent(preview, pixelWidth, pixelHeight, true, paused, dpi, snapshot, history,
+                        settings, hardware, lightTheme, true);
+            preview.Flush();
+        }
+        paint::FlushGdiMaskTextPass(bits.data(), pixelWidth, pixelHeight);
+    }
     Gdiplus::Bitmap image(pixelWidth, pixelHeight, pixelWidth * 4, PixelFormat32bppPARGB,
                           bits.data());
-    {
-        Gdiplus::Graphics preview(&image);
-        preview.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        preview.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-        preview.SetPageUnit(UnitPixel);
-        paint::BeginGdiMaskTextPass(static_cast<float>(dpi) / 96.0f);
-        MaskPassGuard maskGuard;
-        DrawContent(preview, pixelWidth, pixelHeight, true, paused, dpi, snapshot, history,
-                    settings, hardware, lightTheme, true);
-        preview.Flush();
-    }
-    paint::FlushGdiMaskTextPass(bits.data(), pixelWidth, pixelHeight);
     graphics.DrawImage(&image, 0, 0);
 }
 

@@ -9,7 +9,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 namespace wm {
 
@@ -41,6 +44,10 @@ public:
     int IntervalMs() const;
 
     Snapshot Latest() const;
+    // Returns every snapshot produced since the previous call, oldest first.
+    // The UI consumes this queue on each snapshot notification so a slow
+    // message-pump turn cannot silently drop samples from the history graphs.
+    std::vector<Snapshot> TakePending();
 
 private:
     struct State {
@@ -75,6 +82,8 @@ private:
     DetailsCollector details_;
     NetworkCollector network_;
     mutable LatestValue<Snapshot> buffer_;
+    mutable std::mutex pendingMutex_;
+    std::deque<Snapshot> pending_;
 };
 
 }  // namespace wm

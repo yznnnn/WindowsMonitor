@@ -156,7 +156,7 @@ struct RenderContext {
     int detailGpu = 0;
     std::size_t gpuRowSlots = 1;
     std::vector<FlyoutHitTarget>& hits;
-    double gapSeconds = 1.75;
+    double gapSeconds = 2.5;
     float networkScroll = 0.0f;
     float panelHeight = kDetailMaxHeight;
 };

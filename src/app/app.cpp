@@ -28,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace wm {
 
@@ -644,9 +645,19 @@ void App::OnSnapshot() {
     if (!sampler_ || paused_) {
         return;
     }
-    latest_ = sampler_->Latest();
+    // Drain every sample queued by the sampler instead of reading only the
+    // latest one: if the UI thread was busy for a beat, reading Latest() per
+    // notification would skip samples and leave visible breaks in the graphs.
+    const std::vector<Snapshot> pending = sampler_->TakePending();
+    if (pending.empty()) {
+        return;
+    }
+    const double qpcFrequency = static_cast<double>(PerformanceCounterFrequency());
+    for (const Snapshot& snapshot : pending) {
+        latest_ = snapshot;
+        history_.Append(latest_, qpcFrequency);
+    }
     RefreshTemperatureState();
-    history_.Append(latest_, static_cast<double>(PerformanceCounterFrequency()));
     hasSnapshot_ = true;
     // Theme changes arrive via WM_SETTINGCHANGE and HandleUiAction; do not
     // poll the registry on every sample.

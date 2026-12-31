@@ -90,7 +90,9 @@ bool Flyout::IsVisible() const {
 
 double Flyout::GapThresholdSeconds() const {
     const double interval = static_cast<double>(std::max(250, settings_.intervalMs)) / 1000.0;
-    return std::max(1.75, interval * 1.75);
+    // Tolerate one delayed or missed tick under transient CPU load instead of
+    // slicing the sparkline; real pauses (pause/lock/sleep) last far longer.
+    return std::max(2.5, interval * 2.5);
 }
 
 int Flyout::ComputeLogicalHeight() const {

@@ -484,7 +484,11 @@ void TemperatureClient::ProcessLine(const std::string& line) {
         state_.readings = pending_;
         pending_.clear();
         if (state_.readings.empty()) {
-            state_.status = L"未读取到温度传感器";
+            // Keep a more specific reason reported by SensorHost (for example
+            // the missing PawnIO driver) instead of overwriting it.
+            if (state_.status.empty() || state_.status == L"温度辅助进程已连接") {
+                state_.status = L"未读取到温度传感器";
+            }
         } else {
             state_.status.clear();
         }

@@ -13,6 +13,7 @@ function(wm_enable_embedded_sensorhost)
     get_filename_component(WM_SENSORHOST_CSC_DIR "${WM_SENSORHOST_CSC}" DIRECTORY)
     set(WM_SENSORHOST_BUILD_DIR "${CMAKE_BINARY_DIR}/sensorhost")
     set(WM_SENSORHOST_EXE "${WM_SENSORHOST_BUILD_DIR}/WindowsMonitor.SensorHost.exe")
+    set(WM_PAYLOAD_RESOURCE "${WM_GENERATED_DIR}/temperature_payload.rc")
 
     # csc.exe misparses forward-slash source paths, and the Makefile
     # generators rewrite command-line paths to forward slashes. Pass a
@@ -66,6 +67,10 @@ function(wm_enable_embedded_sensorhost)
     add_custom_command(
       OUTPUT "${WM_SENSORHOST_EXE}"
       COMMAND "${WM_SENSORHOST_CSC}" "@SensorHost.rsp"
+      # OBJECT_DEPENDS is not honoured for the generated .rc by all
+      # generators, so touching it here guarantees the embedded payload
+      # resource is recompiled whenever SensorHost.exe is rebuilt.
+      COMMAND "${CMAKE_COMMAND}" -E touch "${WM_PAYLOAD_RESOURCE}"
       WORKING_DIRECTORY "${WM_SENSORHOST_BUILD_DIR}"
       DEPENDS
         "${PROJECT_SOURCE_DIR}/src/sensorhost/SensorHost.cs"
@@ -94,8 +99,7 @@ function(wm_enable_embedded_sensorhost)
       math(EXPR _wm_payload_resource_id "${_wm_payload_resource_id}+1")
     endforeach()
     configure_file("${PROJECT_SOURCE_DIR}/cmake/temperature_payload.rc.in"
-                   "${WM_GENERATED_DIR}/temperature_payload.rc" @ONLY)
-    set(WM_PAYLOAD_RESOURCE "${WM_GENERATED_DIR}/temperature_payload.rc")
+                   "${WM_PAYLOAD_RESOURCE}" @ONLY)
     set_property(SOURCE "${WM_PAYLOAD_RESOURCE}" APPEND PROPERTY
                  OBJECT_DEPENDS ${WM_SENSORHOST_RUNTIME_FILES})
     target_sources(WindowsMonitor PRIVATE "${WM_PAYLOAD_RESOURCE}")

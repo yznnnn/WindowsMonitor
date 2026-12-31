@@ -220,6 +220,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             UpdateTray(true);
         }
         UpdateBarsAndDetails();
+        if (taskbarBar_) {
+            taskbarBar_->Refresh(true);
+        }
         return 0;
     }
 
@@ -368,7 +371,8 @@ void App::OnSnapshot() {
     RefreshTemperatureState();
     history_.Append(latest_, static_cast<double>(PerformanceCounterFrequency()));
     hasSnapshot_ = true;
-    RefreshThemeFromSystem(false);
+    // Theme changes arrive via WM_SETTINGCHANGE and HandleUiAction; do not
+    // poll the registry on every sample.
     UpdateTray(false);
     RefreshFlyout();
     UpdateBarsAndDetails();

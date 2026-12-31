@@ -9,6 +9,7 @@
 
 #include <objidl.h>
 #include <gdiplus.h>
+#include <shellapi.h>
 #include <strsafe.h>
 
 #include <algorithm>
@@ -183,6 +184,19 @@ void DrawMemoryDial(Graphics& graphics, Font& valueFont, Font& percentFont, Font
                     paint::HAlign::Center);
 }
 
+void FormatNetworkPairText(const NetworkRateSummary& rate, std::wstring& upNumber,
+                           std::wstring& upUnit, std::wstring& downNumber,
+                           std::wstring& downUnit) {
+    upNumber = L"—";
+    downNumber = L"—";
+    upUnit.clear();
+    downUnit.clear();
+    if (rate.valid) {
+        SplitValueUnit(FormatByteRate(rate.transmitBytesPerSecond), upNumber, upUnit);
+        SplitValueUnit(FormatByteRate(rate.receiveBytesPerSecond), downNumber, downUnit);
+    }
+}
+
 void DrawNetworkPair(Graphics& graphics, Font& valueFont, Font& unitFont, bool netOnly,
                      const NetworkRateSummary& rate, const Palette& palette) {
     // In all-metrics mode the group starts at X=216; network-only mode shifts it
@@ -192,19 +206,16 @@ void DrawNetworkPair(Graphics& graphics, Font& valueFont, Font& unitFont, bool n
     const float valueRight = groupX + 52.0f;
     const float unitLeft = groupX + 56.0f;
     const float arrowX = groupX + 6.0f;
+    std::wstring upNumber, upUnit, downNumber, downUnit;
+    FormatNetworkPairText(rate, upNumber, upUnit, downNumber, downUnit);
     for (int row = 0; row < 2; ++row) {
         const bool download = row == 1;
         const float baseline = download ? 36.0f : 17.0f;
         const Color ink = download ? palette.down : palette.up;
         paint::DrawIcon(graphics, download ? paint::Icon::Down : paint::Icon::Up, arrowX,
                         baseline - 4.5f, 15.0f, ink, 2.1f);
-        std::wstring number = L"—";
-        std::wstring unit;
-        if (rate.valid) {
-            std::wstring formatted = FormatByteRate(download ? rate.receiveBytesPerSecond
-                                                              : rate.transmitBytesPerSecond);
-            SplitValueUnit(formatted, number, unit);
-        }
+        const std::wstring& number = download ? downNumber : upNumber;
+        const std::wstring& unit = download ? downUnit : upUnit;
         paint::DrawTextAt(graphics, number, valueFont, palette.white, valueRight, baseline,
                         paint::HAlign::Right);
         if (!unit.empty()) {
@@ -212,6 +223,14 @@ void DrawNetworkPair(Graphics& graphics, Font& valueFont, Font& unitFont, bool n
                             paint::HAlign::Left);
         }
     }
+}
+
+bool IsFullscreenOccludingTaskbar() {
+    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+    if (FAILED(SHQueryUserNotificationState(&state))) {
+        return false;
+    }
+    return state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE;
 }
 
 void DrawHorizontalContent(Graphics& graphics, const Snapshot& snapshot,
@@ -350,6 +369,66 @@ void DrawVerticalContent(Graphics& graphics, const Snapshot& snapshot, const Sam
     }
 }
 
+}  // namespace
+
+TaskbarBar::RenderState TaskbarBar::BuildRenderState(int width, int height, bool horizontal,
+                                                    UINT dpi, bool lightTheme,
+                                                    bool layeredAlpha, const Snapshot& snapshot,
+                                                    const SampleHistory& history,
+                                                    const UiSettings& settings,
+                                                    const HardwareInfo* hardware) {
+    TaskbarBar::RenderState state;
+    state.width = width;
+    state.height = height;
+    state.dpi = dpi;
+    state.horizontal = horizontal;
+    state.lightTheme = lightTheme;
+    state.layeredAlpha = layeredAlpha;
+    state.taskbarMode = static_cast<int>(settings.taskbarMode);
+    state.taskbarGpu = settings.taskbarGpu;
+
+    state.cpuValid = snapshot.cpu.valid;
+    state.cpuRounded = snapshot.cpu.valid ? static_cast<int>(std::lround(snapshot.cpu.percent)) : 0;
+    const auto memPercent = MemoryUsagePercent(snapshot);
+    state.memoryValid = memPercent.has_value();
+    state.memoryRounded = memPercent ? static_cast<int>(std::lround(*memPercent)) : 0;
+
+    const std::size_t gpuIndex = static_cast<std::size_t>(
+        ResolveTaskbarGpuIndex(snapshot.gpus, settings.taskbarGpu));
+    const GpuAdapterSample* gpu =
+        gpuIndex < snapshot.gpus.size() ? &snapshot.gpus[gpuIndex] : nullptr;
+    state.gpuPresent = gpu != nullptr;
+    state.gpuValid = gpu != nullptr && snapshot.detailsSampled && gpu->utilizationValid;
+    state.gpuRounded =
+        state.gpuValid ? static_cast<int>(std::lround(gpu->utilizationPercent)) : 0;
+
+    const ThermalState cpuThermal = ResolveCpuThermal(snapshot, hardware);
+    state.cpuTempValid = cpuThermal.hasReading;
+    state.cpuTempRounded =
+        cpuThermal.hasReading ? static_cast<int>(std::lround(cpuThermal.celsius)) : 0;
+    state.cpuBand = static_cast<int>(cpuThermal.band);
+    const ThermalState gpuThermal = ResolveGpuThermal(snapshot, gpuIndex);
+    state.gpuTempValid = gpuThermal.hasReading;
+    state.gpuTempRounded =
+        gpuThermal.hasReading ? static_cast<int>(std::lround(gpuThermal.celsius)) : 0;
+    state.gpuBand = static_cast<int>(gpuThermal.band);
+
+    if (settings.taskbarMode != TaskbarMode::HardwareOnly) {
+        FormatNetworkPairText(TaskbarNetworkRate(snapshot), state.netUpNumber, state.netUpUnit,
+                              state.netDownNumber, state.netDownUnit);
+    }
+    if (horizontal && settings.taskbarMode != TaskbarMode::NetworkOnly) {
+        state.cpuWave = history.TaskbarWave(HistorySeries::Cpu, 0);
+        if (gpu != nullptr) {
+            const std::uint64_t key = GpuHistoryKey(gpu->luidHigh, gpu->luidLow, gpuIndex);
+            state.gpuWave = history.TaskbarWave(HistorySeries::Gpu, key);
+        }
+    }
+    return state;
+}
+
+namespace {
+
 void DrawContent(Graphics& graphics, int pixelWidth, int pixelHeight, bool horizontal, bool paused,
                  UINT dpi, const Snapshot& snapshot, const SampleHistory& history,
                  const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme,
@@ -413,9 +492,27 @@ bool TaskbarBar::EnsureClassRegistered() {
     return true;
 }
 
-void TaskbarBar::SyncBars() {
+void TaskbarBar::SyncBars(bool forceSync) {
+    const ULONGLONG now = GetTickCount64();
+    bool needEnum = forceSync || lastEnumTickMs_ == 0 || (now - lastEnumTickMs_) >= 10000ULL;
+    for (const Bar& bar : bars_) {
+        if (bar.host == nullptr || bar.window == nullptr || !IsWindow(bar.host) ||
+            !IsWindow(bar.window)) {
+            needEnum = true;
+            break;
+        }
+    }
+
     std::vector<HWND> hosts;
-    EnumWindows(&CollectTaskbarsProc, reinterpret_cast<LPARAM>(&hosts));
+    if (needEnum) {
+        EnumWindows(&CollectTaskbarsProc, reinterpret_cast<LPARAM>(&hosts));
+        lastEnumTickMs_ = now;
+    } else {
+        hosts.reserve(bars_.size());
+        for (const Bar& bar : bars_) {
+            hosts.push_back(bar.host);
+        }
+    }
 
     bars_.erase(
         std::remove_if(bars_.begin(), bars_.end(),
@@ -464,11 +561,11 @@ void TaskbarBar::SyncBars() {
     }
 }
 
-void TaskbarBar::Refresh() {
+void TaskbarBar::Refresh(bool forceSync) {
     if (!EnsureClassRegistered()) {
         return;
     }
-    SyncBars();
+    SyncBars(forceSync);
     for (Bar& bar : bars_) {
         LayoutAndPaint(bar);
     }
@@ -553,6 +650,7 @@ void TaskbarBar::LayoutAndPaint(Bar& bar) {
     int windowHeight = 1;
     POINT origin{0, 0};
     ClientToScreen(bar.host, &origin);
+    bool changed = false;
 
     if (horizontal) {
         windowWidth = ScaleForDpi(TaskbarBar::ModeLogicalWidth(settings_.taskbarMode), dpi);
@@ -575,17 +673,14 @@ void TaskbarBar::LayoutAndPaint(Bar& bar) {
 
         RECT desired{xScreen - origin.x, yScreen - origin.y,
                      xScreen - origin.x + windowWidth, yScreen - origin.y + windowHeight};
-        const bool changed = !SameRect(desired, bar.bounds) || bar.dpi != dpi ||
-                             bar.horizontal != horizontal;
+        changed = !SameRect(desired, bar.bounds) || bar.dpi != dpi ||
+                  bar.horizontal != horizontal;
         bar.bounds = desired;
         bar.dpi = dpi;
         bar.horizontal = true;
         if (changed) {
             SetWindowPos(bar.window, HWND_TOP, desired.left, desired.top, windowWidth,
                          windowHeight, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        } else {
-            SetWindowPos(bar.window, HWND_TOP, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     } else {
         windowWidth = std::max(1, hostWidth - 2 * margin);
@@ -604,20 +699,37 @@ void TaskbarBar::LayoutAndPaint(Bar& bar) {
         const int xScreen = hostLeft + (hostWidth - windowWidth) / 2;
         RECT desired{xScreen - origin.x, yScreen - origin.y,
                      xScreen - origin.x + windowWidth, yScreen - origin.y + windowHeight};
-        const bool changed = !SameRect(desired, bar.bounds) || bar.dpi != dpi ||
-                             bar.horizontal != horizontal;
+        changed = !SameRect(desired, bar.bounds) || bar.dpi != dpi ||
+                  bar.horizontal != horizontal;
         bar.bounds = desired;
         bar.dpi = dpi;
         bar.horizontal = false;
         if (changed) {
             SetWindowPos(bar.window, HWND_TOP, desired.left, desired.top, windowWidth,
                          windowHeight, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        } else {
-            SetWindowPos(bar.window, HWND_TOP, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     }
 
+    if (!IsWindowVisible(bar.window)) {
+        ShowWindow(bar.window, SW_SHOWNOACTIVATE);
+    }
+
+    const int desiredWidth = RectWidth(bar.bounds);
+    const int desiredHeight = RectHeight(bar.bounds);
+    const RenderState state = BuildRenderState(
+        desiredWidth, desiredHeight, bar.horizontal, bar.dpi, lightTheme_,
+        bar.layeredAlpha, snapshot_, *history_, settings_, hardware_);
+    if (!changed && bar.hasRenderState && state == bar.renderState) {
+        return;  // Pixels would be identical; avoid disturbing Explorer/window tree.
+    }
+    if (!changed && IsFullscreenOccludingTaskbar()) {
+        // Fullscreen D3D app or presentation mode covers the taskbar. Leave
+        // renderState untouched so the next refresh after exit repaints.
+        return;
+    }
+
+    bar.renderState = state;
+    bar.hasRenderState = true;
     InvalidateRect(bar.window, nullptr, FALSE);
     UpdateWindow(bar.window);
 }

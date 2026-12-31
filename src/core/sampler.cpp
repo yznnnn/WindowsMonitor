@@ -70,11 +70,17 @@ void Sampler::Stop() {
 }
 
 void Sampler::SetUserPaused(bool paused) {
-    userPaused_.store(paused, std::memory_order_release);
+    const bool previous = userPaused_.exchange(paused, std::memory_order_acq_rel);
+    if (previous != paused && wakeEvent_ != nullptr) {
+        SetEvent(wakeEvent_);
+    }
 }
 
 void Sampler::SetSessionSuspended(bool suspended) {
-    sessionSuspended_.store(suspended, std::memory_order_release);
+    const bool previous = sessionSuspended_.exchange(suspended, std::memory_order_acq_rel);
+    if (previous != suspended && wakeEvent_ != nullptr) {
+        SetEvent(wakeEvent_);
+    }
 }
 
 void Sampler::SetDetailsActive(bool active) {
@@ -141,23 +147,39 @@ void Sampler::Run() {
         timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
         State state;
         bool needReset = true;
+        bool inactiveCleaned = false;
 
         while (!stopRequested_.load(std::memory_order_acquire)) {
             if (!IsActive()) {
                 needReset = true;
                 state.detailsSampled = false;
-                try {
-                    details_.Sample(false);
-                    network_.Sample(false);
-                } catch (...) {
+                if (!inactiveCleaned) {
+                    try {
+                        details_.Sample(false);
+                        network_.Sample(false);
+                    } catch (...) {
+                    }
+                    inactiveCleaned = true;
                 }
-                if (stopEvent_ != nullptr) {
-                    WaitForSingleObject(stopEvent_, 250);
+                // Sleep without polling until Stop or any state-changing wake
+                // event (resume, session unlock, interval/details change).
+                if (stopEvent_ != nullptr && wakeEvent_ != nullptr) {
+                    HANDLE inactiveWaits[2] = {stopEvent_, wakeEvent_};
+                    const DWORD wait =
+                        WaitForMultipleObjects(2, inactiveWaits, FALSE, INFINITE);
+                    if (wait == WAIT_OBJECT_0) {
+                        break;
+                    }
+                } else if (stopEvent_ != nullptr) {
+                    if (WaitForSingleObject(stopEvent_, INFINITE) == WAIT_OBJECT_0) {
+                        break;
+                    }
                 } else {
-                    Sleep(250);
+                    WaitForSingleObject(wakeEvent_, INFINITE);
                 }
                 continue;
             }
+            inactiveCleaned = false;
 
             const int intervalMs =
                 std::clamp(intervalMs_.load(std::memory_order_acquire), 250, 60000);

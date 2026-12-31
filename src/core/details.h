@@ -6,9 +6,12 @@
 #include <pdh.h>
 
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace wm {
+
+struct RawCounterItem;
 
 // Exposed for unit tests and diagnostics. Parses the LUID from a PDH GPU
 // instance name such as luid_0x00000000_0x00010FDA_phys_0.
@@ -40,7 +43,7 @@ std::wstring FormatCudaDriverVersion(int cudaDriverVersion);
 // that needs GPU details (the flyout or a GPU-capable taskbar mode) is visible.
 class DetailsCollector {
 public:
-    DetailsCollector() = default;
+    DetailsCollector();
     ~DetailsCollector();
 
     DetailsCollector(const DetailsCollector&) = delete;
@@ -59,6 +62,11 @@ private:
     std::vector<GpuAdapterSample> ReadGpuSamples();
     int FindAdapter(std::uint32_t luidHigh, std::uint32_t luidLow) const;
 
+    struct EngineTotal {
+        std::size_t adapterIndex = 0;
+        double sum = 0.0;
+    };
+
     PDH_HQUERY query_ = nullptr;
     PDH_HCOUNTER coreCounter_ = nullptr;
     PDH_HCOUNTER gpuEngineCounter_ = nullptr;
@@ -71,6 +79,14 @@ private:
     bool comInitialized_ = false;
     std::vector<GpuAdapterSample> adapters_;
     std::vector<std::uint64_t> ignoredLuidKeys_;
+
+    // Reused per-collector buffers to avoid per-second heap churn in PDH reads.
+    std::vector<BYTE> counterBuffer_;
+    std::vector<RawCounterItem> coreItems_;
+    std::vector<RawCounterItem> engineItems_;
+    std::vector<RawCounterItem> dedicatedItems_;
+    std::vector<RawCounterItem> sharedItems_;
+    std::unordered_map<std::uint64_t, EngineTotal> engineTotals_;
 };
 
 }  // namespace wm

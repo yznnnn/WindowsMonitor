@@ -15,6 +15,14 @@
 #include <vector>
 
 namespace wm {
+
+struct RawCounterItem {
+    std::wstring name;
+    double doubleValue = 0.0;
+    long long largeValue = 0;
+    bool valid = true;
+};
+
 namespace {
 
 constexpr wchar_t kCoreCounterPath[] = L"\\Processor Information(*)\\% Processor Time";
@@ -34,22 +42,17 @@ constexpr DEVPROPKEY kDisplayDriverVersionProperty = {
     {0xa8b865dd, 0x2e3d, 0x4094, {0xad, 0x97, 0xe5, 0x93, 0xa7, 0x0c, 0x75, 0xd6}}, 3};
 constexpr std::uint32_t kNvidiaVendorId = 0x10DE;
 
-struct RawCounterItem {
-    std::wstring name;
-    double doubleValue = 0.0;
-    long long largeValue = 0;
-    bool valid = true;
-};
-
 bool IsValidCounterStatus(PDH_STATUS status) {
     return status == PDH_CSTATUS_VALID_DATA || status == PDH_CSTATUS_NEW_DATA;
 }
 
-std::vector<RawCounterItem> ReadCounterArray(PDH_HCOUNTER counter, DWORD format,
-                                              bool includeInvalid = false) {
-    std::vector<RawCounterItem> result;
+// Fills result in place (reusing vector and wstring capacity) from a shared
+// byte buffer. Skips invalid items unless includeInvalid is set.
+void ReadCounterArray(PDH_HCOUNTER counter, DWORD format, std::vector<BYTE>& buffer,
+                      std::vector<RawCounterItem>& result,
+                      bool includeInvalid = false) {
     if (counter == nullptr) {
-        return result;
+        return;
     }
 
     DWORD bufferSize = 0;
@@ -57,26 +60,35 @@ std::vector<RawCounterItem> ReadCounterArray(PDH_HCOUNTER counter, DWORD format,
     PDH_STATUS status = PdhGetFormattedCounterArrayW(counter, format, &bufferSize, &itemCount,
                                                       nullptr);
     if (status != static_cast<PDH_STATUS>(PDH_MORE_DATA) || bufferSize == 0) {
-        return result;
+        return;
     }
 
-    std::vector<BYTE> buffer(bufferSize);
+    if (buffer.size() < bufferSize) {
+        buffer.resize(bufferSize);
+    }
     auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
     status = PdhGetFormattedCounterArrayW(counter, format, &bufferSize, &itemCount, items);
     if (status != ERROR_SUCCESS) {
-        return result;
+        return;
     }
 
-    result.reserve(itemCount);
+    // Keep existing RawCounterItem objects alive so their wstring capacities
+    // and vector heap block are reused on steady-state frames.
+    std::size_t used = 0;
     for (DWORD i = 0; i < itemCount; ++i) {
         const PDH_FMT_COUNTERVALUE_ITEM_W& item = items[i];
         const bool valid = IsValidCounterStatus(item.FmtValue.CStatus);
         if (!valid && !includeInvalid) {
             continue;
         }
-        RawCounterItem raw;
-        raw.name = item.szName != nullptr ? item.szName : L"";
+        if (used >= result.size()) {
+            result.emplace_back();
+        }
+        RawCounterItem& raw = result[used++];
+        raw.name.assign(item.szName != nullptr ? item.szName : L"");
         raw.valid = valid;
+        raw.doubleValue = 0.0;
+        raw.largeValue = 0;
         if (valid) {
             if ((format & PDH_FMT_LARGE) != 0) {
                 raw.largeValue = item.FmtValue.largeValue;
@@ -84,9 +96,10 @@ std::vector<RawCounterItem> ReadCounterArray(PDH_HCOUNTER counter, DWORD format,
                 raw.doubleValue = item.FmtValue.doubleValue;
             }
         }
-        result.push_back(std::move(raw));
     }
-    return result;
+    if (result.size() > used) {
+        result.resize(used);
+    }
 }
 
 bool ParseLuid(const wchar_t* instanceName, std::uint32_t& high, std::uint32_t& low) {
@@ -114,6 +127,21 @@ bool ParseLuid(const wchar_t* instanceName, std::uint32_t& high, std::uint32_t& 
 
 std::uint64_t GpuLuidKey(std::uint32_t high, std::uint32_t low) {
     return (static_cast<std::uint64_t>(high) << 32) | low;
+}
+
+// 64-bit FNV-1a hash over the canonical instance suffix starting at "luid_0x".
+// Aggregates GPU engine counters by integer key without allocating wstring keys.
+std::uint64_t EngineInstanceKey(const wchar_t* instanceName) {
+    const wchar_t* start = wcsstr(instanceName, L"luid_0x");
+    if (start == nullptr) {
+        return 0;
+    }
+    std::uint64_t hash = 1469598103934665603ULL;
+    for (const wchar_t* p = start; *p != L'\0'; ++p) {
+        hash ^= static_cast<std::uint16_t>(*p);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
 }
 
 struct DisplayDeviceInfo {
@@ -364,11 +392,6 @@ NvidiaDriverInfo ReadNvidiaStaticInfo(std::vector<GpuAdapterSample>& adapters) {
     return info;
 }
 
-struct EngineTotal {
-    std::size_t adapterIndex = 0;
-    double sum = 0.0;
-};
-
 }  // namespace
 
 bool IsRemoteDisplayDeviceInstance(std::wstring_view instanceId) {
@@ -445,6 +468,8 @@ std::wstring FormatCudaDriverVersion(int cudaDriverVersion) {
     return std::to_wstring(major) + L"." + std::to_wstring(minor);
 }
 
+DetailsCollector::DetailsCollector() = default;
+
 DetailsCollector::~DetailsCollector() {
     Close();
 }
@@ -507,6 +532,11 @@ void DetailsCollector::Close() {
     gpuSharedOk_ = false;
     adapters_.clear();
     ignoredLuidKeys_.clear();
+    coreItems_.clear();
+    engineItems_.clear();
+    dedicatedItems_.clear();
+    sharedItems_.clear();
+    engineTotals_.clear();
 
     if (comInitialized_) {
         CoUninitialize();
@@ -608,8 +638,8 @@ std::vector<double> DetailsCollector::ReadCoreSamples() {
     };
     std::vector<CoreValue> values;
 
-    const std::vector<RawCounterItem> items =
-        ReadCounterArray(coreCounter_, PDH_FMT_DOUBLE, true);
+    ReadCounterArray(coreCounter_, PDH_FMT_DOUBLE, counterBuffer_, coreItems_, true);
+    const std::vector<RawCounterItem>& items = coreItems_;
     values.reserve(items.size());
     for (const RawCounterItem& item : items) {
         std::wstring lower = item.name;
@@ -659,16 +689,26 @@ std::vector<double> DetailsCollector::ReadCoreSamples() {
 
 std::vector<GpuAdapterSample> DetailsCollector::ReadGpuSamples() {
     for (int attempt = 0; attempt < 2; ++attempt) {
-        const std::vector<RawCounterItem> engineItems =
-            gpuEngineOk_ ? ReadCounterArray(gpuEngineCounter_,
-                                            PDH_FMT_DOUBLE | PDH_FMT_NOCAP100)
-                         : std::vector<RawCounterItem>{};
-        const std::vector<RawCounterItem> dedicatedItems =
-            gpuDedicatedOk_ ? ReadCounterArray(gpuDedicatedCounter_, PDH_FMT_LARGE)
-                            : std::vector<RawCounterItem>{};
-        const std::vector<RawCounterItem> sharedItems =
-            gpuSharedOk_ ? ReadCounterArray(gpuSharedCounter_, PDH_FMT_LARGE)
-                         : std::vector<RawCounterItem>{};
+        if (gpuEngineOk_) {
+            ReadCounterArray(gpuEngineCounter_, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
+                             counterBuffer_, engineItems_);
+        } else {
+            engineItems_.clear();
+        }
+        if (gpuDedicatedOk_) {
+            ReadCounterArray(gpuDedicatedCounter_, PDH_FMT_LARGE, counterBuffer_,
+                             dedicatedItems_);
+        } else {
+            dedicatedItems_.clear();
+        }
+        if (gpuSharedOk_) {
+            ReadCounterArray(gpuSharedCounter_, PDH_FMT_LARGE, counterBuffer_, sharedItems_);
+        } else {
+            sharedItems_.clear();
+        }
+        const std::vector<RawCounterItem>& engineItems = engineItems_;
+        const std::vector<RawCounterItem>& dedicatedItems = dedicatedItems_;
+        const std::vector<RawCounterItem>& sharedItems = sharedItems_;
 
         if (attempt == 0) {
             auto hasUnknownLuid = [&](const std::vector<RawCounterItem>& items) {
@@ -697,7 +737,7 @@ std::vector<GpuAdapterSample> DetailsCollector::ReadGpuSamples() {
         std::vector<GpuAdapterSample> result = adapters_;
 
         if (!engineItems.empty()) {
-            std::unordered_map<std::wstring, EngineTotal> totals;
+            engineTotals_.clear();
             for (const RawCounterItem& item : engineItems) {
                 std::uint32_t high = 0;
                 std::uint32_t low = 0;
@@ -708,16 +748,16 @@ std::vector<GpuAdapterSample> DetailsCollector::ReadGpuSamples() {
                 if (adapterIndex < 0) {
                     continue;
                 }
-                const wchar_t* keyStart = wcsstr(item.name.c_str(), L"luid_0x");
-                if (keyStart == nullptr) {
+                const std::uint64_t key = EngineInstanceKey(item.name.c_str());
+                if (key == 0) {
                     continue;
                 }
-                EngineTotal& total = totals[std::wstring(keyStart)];
+                EngineTotal& total = engineTotals_[key];
                 total.adapterIndex = static_cast<std::size_t>(adapterIndex);
                 total.sum += std::max(0.0, item.doubleValue);
             }
 
-            for (const auto& entry : totals) {
+            for (const auto& entry : engineTotals_) {
                 const EngineTotal& total = entry.second;
                 if (total.adapterIndex >= result.size()) {
                     continue;

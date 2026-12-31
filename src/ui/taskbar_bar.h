@@ -6,6 +6,9 @@
 
 #include <windows.h>
 
+#include <array>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace wm {
@@ -31,13 +34,45 @@ public:
 
     void Update(const Snapshot& snapshot, bool paused, const SampleHistory& history,
                 const UiSettings& settings, const HardwareInfo* hardware, bool lightTheme);
-    void Refresh();
+    void Refresh(bool forceSync = false);
     void Hide();
     bool IsVisible() const;
 
     static int ModeLogicalWidth(TaskbarMode taskbarMode);
 
 private:
+    struct RenderState {
+        int width = 0;
+        int height = 0;
+        UINT dpi = 96;
+        bool horizontal = true;
+        bool lightTheme = true;
+        bool layeredAlpha = true;
+        int taskbarMode = 0;
+        int taskbarGpu = 0;
+        bool cpuValid = false;
+        int cpuRounded = 0;
+        bool memoryValid = false;
+        int memoryRounded = 0;
+        bool gpuPresent = false;
+        bool gpuValid = false;
+        int gpuRounded = 0;
+        bool cpuTempValid = false;
+        int cpuTempRounded = 0;
+        int cpuBand = 0;
+        bool gpuTempValid = false;
+        int gpuTempRounded = 0;
+        int gpuBand = 0;
+        std::wstring netUpNumber;
+        std::wstring netUpUnit;
+        std::wstring netDownNumber;
+        std::wstring netDownUnit;
+        std::array<std::optional<double>, SampleHistory::kTaskbarBuckets> cpuWave{};
+        std::array<std::optional<double>, SampleHistory::kTaskbarBuckets> gpuWave{};
+
+        bool operator==(const RenderState&) const = default;
+    };
+
     struct Bar {
         HWND host = nullptr;
         HWND window = nullptr;
@@ -45,6 +80,8 @@ private:
         RECT bounds{};
         bool horizontal = true;
         bool layeredAlpha = true;
+        bool hasRenderState = false;
+        RenderState renderState{};
     };
 
     static constexpr wchar_t kClassName[] = L"WindowsMonitor.TaskbarBar";
@@ -53,8 +90,12 @@ private:
     LRESULT HandleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 
     bool EnsureClassRegistered();
-    void SyncBars();
+    void SyncBars(bool forceSync);
     void LayoutAndPaint(Bar& bar);
+    static RenderState BuildRenderState(int width, int height, bool horizontal, UINT dpi,
+                                        bool lightTheme, bool layeredAlpha,
+                                        const Snapshot& snapshot, const SampleHistory& history,
+                                        const UiSettings& settings, const HardwareInfo* hardware);
     void PaintBar(HWND window, HDC targetDc);
     Bar* FindBar(HWND window);
 
@@ -69,6 +110,7 @@ private:
     bool paused_ = false;
     bool lightTheme_ = true;
     bool classRegistered_ = false;
+    ULONGLONG lastEnumTickMs_ = 0;
     std::vector<Bar> bars_;
 };
 

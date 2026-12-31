@@ -126,6 +126,9 @@ bool TrayIcon::SetIcon(HICON icon) {
 }
 
 bool TrayIcon::SetTip(const std::wstring& tip) {
+    if (tip == tip_) {
+        return true;
+    }
     tip_ = tip;
     if (!added_) {
         return true;

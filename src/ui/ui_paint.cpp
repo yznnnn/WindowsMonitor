@@ -79,21 +79,91 @@ GdiFontCache& FontCache() {
 }
 
 // Single cleanup path for both device and mask passes. Device DCs are borrowed
-// and restored via SaveDC/RestoreDC; mask DCs are owned and deleted. Never
-// mixes the two. Fonts live in the process cache and are not deleted here.
+// and restored via SaveDC/RestoreDC; mask DCs come from the shared process-level
+// mask surface and are never deleted or RestoreDC'd per pass. Fonts live in the
+// process cache and are not deleted here.
 void DestroyGdiPass(GdiTextPass* pass) {
     if (pass == nullptr) {
         return;
     }
     if (pass->dc != nullptr) {
-        if (pass->isMask) {
-            DeleteDC(pass->dc);
-        } else {
+        if (!pass->isMask) {
             RestoreDC(pass->dc, -1);
         }
         pass->dc = nullptr;
     }
     delete pass;
+}
+
+struct MaskSurface {
+    HDC dc = nullptr;
+    HBITMAP bitmap = nullptr;
+    void* bits = nullptr;
+    HGDIOBJ defaultBitmap = nullptr;
+    int width = 0;
+    int height = 0;
+
+    MaskSurface() {
+        dc = CreateCompatibleDC(nullptr);
+        if (dc != nullptr) {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextAlign(dc, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
+        }
+    }
+
+    ~MaskSurface() {
+        if (dc != nullptr && defaultBitmap != nullptr) {
+            SelectObject(dc, defaultBitmap);
+        }
+        if (bitmap != nullptr) {
+            DeleteObject(bitmap);
+        }
+        if (dc != nullptr) {
+            DeleteDC(dc);
+        }
+    }
+
+    bool EnsureSize(int w, int h) {
+        if (dc == nullptr) {
+            return false;
+        }
+        if (bitmap != nullptr && width == w && height == h) {
+            return true;
+        }
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* newBits = nullptr;
+        HBITMAP newBitmap =
+            CreateDIBSection(dc, &info, DIB_RGB_COLORS, &newBits, nullptr, 0);
+        if (newBitmap == nullptr || newBits == nullptr) {
+            if (newBitmap != nullptr) {
+                DeleteObject(newBitmap);
+            }
+            return false;
+        }
+        const HGDIOBJ previous = SelectObject(dc, newBitmap);
+        if (defaultBitmap == nullptr) {
+            defaultBitmap = previous;
+        }
+        if (bitmap != nullptr) {
+            DeleteObject(bitmap);
+        }
+        bitmap = newBitmap;
+        bits = newBits;
+        width = w;
+        height = h;
+        return true;
+    }
+};
+
+MaskSurface& GetMaskSurface() {
+    static MaskSurface surface;
+    return surface;
 }
 
 HFONT GetGdiFont(GdiTextPass& pass, bool numberFamily, float logicalSize, bool bold) {
@@ -680,12 +750,12 @@ void BeginGdiMaskTextPass(float deviceScale) {
     if (deviceScale <= 0.0f || !BrandGdiFontsAvailable()) {
         return;
     }
-    auto* pass = new GdiTextPass();
-    pass->dc = CreateCompatibleDC(nullptr);
-    if (pass->dc == nullptr) {
-        delete pass;
+    MaskSurface& surface = GetMaskSurface();
+    if (surface.dc == nullptr) {
         return;
     }
+    auto* pass = new GdiTextPass();
+    pass->dc = surface.dc;
     pass->isMask = true;
     pass->scale = deviceScale;
     SetBkMode(pass->dc, TRANSPARENT);
@@ -699,29 +769,18 @@ void FlushGdiMaskTextPass(void* premultipliedArgbBits, int width, int height) {
         return;
     }
     g_gdiText = nullptr;
+    MaskSurface& surface = GetMaskSurface();
     if (!pass->isMask || premultipliedArgbBits == nullptr || width <= 0 || height <= 0 ||
-        pass->dc == nullptr) {
+        pass->dc == nullptr || !surface.EnsureSize(width, height)) {
         DestroyGdiPass(pass);
         return;
     }
-    HDC dc = pass->dc;
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-    void* maskBits = nullptr;
-    HBITMAP mask = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &maskBits, nullptr, 0);
-    HGDIOBJ previous = nullptr;
+    HDC dc = surface.dc;
+    std::memset(surface.bits, 0, static_cast<std::size_t>(width) * height * 4);
+    SetTextColor(dc, RGB(255, 255, 255));
+    auto* pixels = static_cast<std::uint32_t*>(premultipliedArgbBits);
+    auto* maskPixels = static_cast<const std::uint32_t*>(surface.bits);
     try {
-        if (mask != nullptr && maskBits != nullptr) {
-            std::memset(maskBits, 0, static_cast<std::size_t>(width) * height * 4);
-            previous = SelectObject(dc, mask);
-        SetTextColor(dc, RGB(255, 255, 255));
-        auto* pixels = static_cast<std::uint32_t*>(premultipliedArgbBits);
-        auto* maskPixels = static_cast<const std::uint32_t*>(maskBits);
         for (const GdiTextOp& op : pass->ops) {
             HFONT font = GetGdiFont(*pass, op.numberFamily, op.logicalSize, op.bold);
             if (font == nullptr) {
@@ -780,15 +839,8 @@ void FlushGdiMaskTextPass(void* premultipliedArgbBits, int width, int height) {
             }
             SelectObject(dc, oldFont);
         }
-    }
     } catch (...) {
-        // Fall through to restore DC selection and release resources.
-    }
-    if (previous != nullptr) {
-        SelectObject(dc, previous);
-    }
-    if (mask != nullptr) {
-        DeleteObject(mask);
+        // Fonts are restored per operation; finish pass cleanup below.
     }
     DestroyGdiPass(pass);
 }

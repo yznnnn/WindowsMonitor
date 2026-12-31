@@ -139,21 +139,45 @@ std::array<std::optional<double>, SampleHistory::kTaskbarBuckets> SampleHistory:
     }
     const double now = NowSeconds();
     const double start = now - kTaskbarWindowSeconds;
-    for (std::size_t bucket = 0; bucket + 1 < kTaskbarBuckets; ++bucket) {
-        const double bucketStart = start + static_cast<double>(bucket) * kTaskbarBucketSeconds;
+    const double bucketSpan = static_cast<double>(kTaskbarBuckets - 1) * kTaskbarBucketSeconds;
+
+    // Single O(N) pass over samples, assigning each sample directly to its
+    // 2-second bucket. Bucket bounds are verified against the exact predicate
+    // so floating-point boundary values behave identically to bucket scanning.
+    for (const HistorySample& sample : samples_) {
+        const double t = sample.timeSeconds;
+        if (t < start - 1e-9) {
+            continue;
+        }
+        if (t >= start + bucketSpan - 1e-9) {
+            break;  // samples_ is strictly ordered by timestamp
+        }
+        long long bucket =
+            static_cast<long long>(std::floor((t - start + 1e-9) / kTaskbarBucketSeconds));
+        if (bucket < 0) {
+            bucket = 0;
+        }
+        if (bucket >= static_cast<long long>(kTaskbarBuckets) - 1) {
+            bucket = static_cast<long long>(kTaskbarBuckets) - 2;
+        }
+        while (bucket > 0 &&
+               t < start + static_cast<double>(bucket) * kTaskbarBucketSeconds - 1e-9) {
+            --bucket;
+        }
+        while (bucket + 1 < static_cast<long long>(kTaskbarBuckets) - 1 &&
+               t >= start + static_cast<double>(bucket + 1) * kTaskbarBucketSeconds - 1e-9) {
+            ++bucket;
+        }
+
+        const double bucketStart =
+            start + static_cast<double>(bucket) * kTaskbarBucketSeconds;
         const double bucketEnd = bucketStart + kTaskbarBucketSeconds;
-        for (const HistorySample& sample : samples_) {
-            if (sample.timeSeconds < bucketStart - 1e-9 ||
-                sample.timeSeconds >= bucketEnd - 1e-9) {
-                continue;
-            }
-            const std::optional<double> value = ValueForSeries(sample, series, gpuKey);
-            if (!value) {
-                continue;
-            }
-            if (!wave[bucket] || *value > *wave[bucket]) {
-                wave[bucket] = value;
-            }
+        if (t < bucketStart - 1e-9 || t >= bucketEnd - 1e-9) {
+            continue;
+        }
+        const std::optional<double> value = ValueForSeries(sample, series, gpuKey);
+        if (value && (!wave[bucket] || *value > *wave[bucket])) {
+            wave[static_cast<std::size_t>(bucket)] = value;
         }
     }
     const HistorySample& latest = samples_.back();

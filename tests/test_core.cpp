@@ -4,6 +4,7 @@
 #ifndef WM_TEST_MODEL_ONLY
 #include "core/details.h"
 #include "core/network.h"
+#include "core/sampler.h"
 #include "core/hardware_info.h"
 #include "core/temperature_payload.h"
 #include "core/secure_storage.h"
@@ -894,6 +895,43 @@ void TestTaskbarWaveform() {
     }
     Expect(validPoints == 1,
            "only the valid bucket should be drawn when the latest sample is missing");
+
+    // Boundary equivalence: compare single-pass bucketing against the naive
+    // per-bucket scan at exact floating-point interval boundaries.
+    wm::SampleHistory boundaryHistory;
+    const std::vector<double> edgeTimes = {
+        70.0 - 2e-9, 70.0 - 1.1e-9, 70.0 - 1e-9, 70.0 - 5e-10, 70.0,
+        71.999999999, 71.9999999995, 71.9999999999, 72.0 - 1e-9, 72.0,
+        74.0 - 1e-9, 96.0 - 1e-9, 97.9999999995, 98.0, 100.0};
+    std::vector<wm::Snapshot> edgeSnapshots;
+    for (std::size_t i = 0; i < edgeTimes.size(); ++i) {
+        wm::Snapshot snap = MakeHistorySnapshot(i + 1);
+        snap.cpu.percent = static_cast<double>(5 + i * 4);
+        boundaryHistory.AppendAt(edgeTimes[i], snap);
+        edgeSnapshots.push_back(snap);
+    }
+    const double edgeNow = boundaryHistory.LatestTimeSeconds();
+    const auto optimized = boundaryHistory.TaskbarWave(wm::HistorySeries::Cpu, 0);
+    std::array<std::optional<double>, 15> reference{};
+    const double bucketWindowStart = edgeNow - 30.0;
+    for (std::size_t b = 0; b < 14; ++b) {
+        const double bStart = bucketWindowStart + static_cast<double>(b) * 2.0;
+        const double bEnd = bStart + 2.0;
+        for (std::size_t i = 0; i < edgeTimes.size(); ++i) {
+            if (edgeTimes[i] < bStart - 1e-9 || edgeTimes[i] >= bEnd - 1e-9) {
+                continue;
+            }
+            if (!reference[b] || edgeSnapshots[i].cpu.percent > *reference[b]) {
+                reference[b] = edgeSnapshots[i].cpu.percent;
+            }
+        }
+    }
+    reference[14] = edgeSnapshots.back().cpu.percent;
+    for (std::size_t b = 0; b < 15; ++b) {
+        Expect(reference[b].has_value() == optimized[b].has_value() &&
+                   (!reference[b] || NearlyEqual(*reference[b], *optimized[b])),
+               "single-pass waveform must match naive bucket scan at boundaries");
+    }
 }
 
 #ifndef WM_TEST_MODEL_ONLY
@@ -909,6 +947,42 @@ void ResetTreeDaclForCleanup(const std::filesystem::path& root) {
         }
     }
     wm::secure::GrantCurrentUserDirectoryRepairRights(root.wstring());
+}
+
+void TestSamplerPauseAndResumeSleep() {
+    wm::Sampler sampler(nullptr);
+    sampler.SetIntervalMs(250);
+    sampler.SetNetworkActive(true);
+    Expect(sampler.Start(), "Sampler should start worker thread");
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    const std::uint64_t runningSeq = sampler.Latest().sequence;
+    Expect(runningSeq >= 1, "running sampler should produce snapshots");
+
+    sampler.SetUserPaused(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const std::uint64_t pausedSeq = sampler.Latest().sequence;
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    Expect(sampler.Latest().sequence == pausedSeq,
+           "paused sampler must execute zero sampling iterations");
+
+    sampler.SetUserPaused(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const wm::Snapshot resumed = sampler.Latest();
+    Expect(resumed.sequence > pausedSeq, "unpausing should wake sampler immediately");
+    Expect(!resumed.cpu.valid || (resumed.cpu.percent >= 0.0 && resumed.cpu.percent <= 100.0),
+           "resumed CPU sample must not spike outside valid range");
+
+    sampler.SetSessionSuspended(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const std::uint64_t lockedSeq = sampler.Latest().sequence;
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    Expect(sampler.Latest().sequence == lockedSeq,
+           "session-locked sampler must execute zero sampling iterations");
+    sampler.SetSessionSuspended(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const wm::Snapshot unlocked = sampler.Latest();
+    Expect(unlocked.sequence > lockedSeq, "session unlock should resume sampling");
+    sampler.Stop();
 }
 
 void TestDetailsAndLightNetworkSampling() {
@@ -1249,6 +1323,7 @@ int main() {
 #ifndef WM_TEST_MODEL_ONLY
     TestSecureStorageAcl();
     TestDetailsAndLightNetworkSampling();
+    TestSamplerPauseAndResumeSleep();
 #endif
     TestSettingsValidation();
     TestTrayTooltip();

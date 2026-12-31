@@ -16,12 +16,24 @@ endfunction()
 function(wm_enable_release_optimizations target)
   if(MSVC)
     target_compile_options(${target} PRIVATE
-      $<$<CONFIG:Release>:/O2> $<$<CONFIG:Release>:/GL>)
+      $<$<CONFIG:Release>:/O2> $<$<CONFIG:Release>:/GL> $<$<CONFIG:Release>:/guard:cf>)
     get_target_property(_wm_target_type ${target} TYPE)
     if(NOT _wm_target_type STREQUAL "STATIC_LIBRARY")
-      target_link_options(${target} PRIVATE $<$<CONFIG:Release>:/LTCG>)
+      target_link_options(${target} PRIVATE
+        $<$<CONFIG:Release>:/LTCG>
+        $<$<CONFIG:Release>:/guard:cf>
+        $<$<CONFIG:Release>:/CETCOMPAT>
+        $<$<CONFIG:Release>:/DYNAMICBASE>
+        $<$<CONFIG:Release>:/NXCOMPAT>)
     endif()
   else()
-    target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:-O3>)
+    target_compile_options(${target} PRIVATE
+      $<$<CONFIG:Release>:-O3> $<$<CONFIG:Release>:-fstack-protector-strong>)
+    get_target_property(_wm_target_type ${target} TYPE)
+    if(NOT _wm_target_type STREQUAL "STATIC_LIBRARY")
+      target_link_options(${target} PRIVATE
+        $<$<CONFIG:Release>:-fstack-protector-strong>
+        $<$<CONFIG:Release>:-Wl,--dynamicbase,--nxcompat>)
+    endif()
   endif()
 endfunction()

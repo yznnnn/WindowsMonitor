@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "platform/win32_utils.h"
+#include "core/secure_storage.h"
 #include "core/temperature_payload.h"
 #include "wm_version.h"
 
@@ -146,7 +147,24 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
         }
         if (argument == L"--prepare-temperature") {
             std::wstring error;
-            const std::wstring helper = wm::EnsureTemperaturePayload(&error);
+            std::wstring helper = wm::EnsureTemperaturePayload(&error);
+            if (helper.empty() && !wm::secure::IsCurrentProcessElevated()) {
+                // Non-elevated smoke check (e.g. RunAsInvoker in release.ps1):
+                // if an Administrators-owned runtime root from an elevated run
+                // already holds a different hash, extract into a separate
+                // verification root instead of failing on root ACLs.
+                wchar_t localAppData[MAX_PATH]{};
+                if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr,
+                                               SHGFP_TYPE_CURRENT, localAppData))) {
+                    const std::wstring smokeRoot =
+                        std::wstring(localAppData) + L"\\WindowsMonitor\\runtime-smoke";
+                    std::wstring smokeError;
+                    helper = wm::EnsureTemperaturePayload(smokeRoot, &smokeError);
+                    if (!helper.empty()) {
+                        error.clear();
+                    }
+                }
+            }
             if (helper.empty()) {
                 WriteStandardOutput((error.empty() ? L"无法准备温度辅助进程" : error) + L"\n");
                 return 1;

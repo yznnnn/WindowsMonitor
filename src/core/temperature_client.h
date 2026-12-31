@@ -45,6 +45,7 @@ private:
 
     HANDLE pipe_ = nullptr;
     HANDLE stopEvent_ = nullptr;
+    HANDLE job_ = nullptr;
     DWORD childPid_ = 0;
     std::thread thread_;
     std::atomic_bool running_{false};

@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Configure
         run: cmake --preset vs2022 -DWM_REQUIRE_SENSORHOST=ON
@@ -46,3 +46,65 @@ jobs:
             throw "ProductVersion '$($info.ProductVersion)' does not match VERSION '$version'"
           }
           Write-Host "WindowsMonitor $version build verified"
+
+  gcc-ninja-release:
+    name: Windows / w64devkit GCC + Ninja release pipeline
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      W64DEVKIT_VERSION: "2.12.1"
+      W64DEVKIT_SHA256: "4b83a2d99084cd47a63d7845cfcf6cb21423a2b941ef59f7b17d152d82e3333a"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Cache w64devkit toolchain
+        id: w64cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: out/w64devkit
+          key: w64devkit-x64-2.12.1-4b83a2d99084
+
+      - name: Install pinned w64devkit
+        shell: pwsh
+        run: |
+          if (("${{ steps.w64cache.outputs.cache-hit }}" -ne 'true') -or -not (Test-Path -LiteralPath 'out/w64devkit/bin/g++.exe')) {
+            New-Item -ItemType Directory -Path 'out' -Force | Out-Null
+            if (Test-Path -LiteralPath 'out/w64devkit') {
+              Remove-Item -LiteralPath 'out/w64devkit' -Recurse -Force
+            }
+            $archive = Join-Path (Get-Location) 'out/w64devkit.7z.exe'
+            $url = "https://github.com/skeeto/w64devkit/releases/download/v$env:W64DEVKIT_VERSION/w64devkit-x64-$env:W64DEVKIT_VERSION.7z.exe"
+            Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+            $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne $env:W64DEVKIT_SHA256) {
+              throw "w64devkit SHA-256 mismatch: expected $env:W64DEVKIT_SHA256, got $hash"
+            }
+            $outDir = (Resolve-Path -LiteralPath 'out').Path
+            $proc = Start-Process -FilePath $archive -ArgumentList '-y', "-o$outDir" -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath 'out/w64devkit/bin/g++.exe')) {
+              throw "w64devkit extraction failed (exit code $($proc.ExitCode))"
+            }
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value ((Resolve-Path -LiteralPath 'out/w64devkit/bin').Path)
+
+      - name: Verify GCC toolchain
+        shell: pwsh
+        run: |
+          cmake --version
+          ninja --version
+          g++ --version
+
+      - name: Configure GCC Release
+        run: cmake --preset ninja-release
+
+      - name: Build GCC Release
+        run: cmake --build --preset ninja-release --parallel
+
+      - name: Run GCC tests
+        run: ctest --preset ninja-release
+
+      - name: Smoke test release.ps1
+        shell: pwsh
+        run: |
+          pwsh -ExecutionPolicy Bypass -File ./tools/release.ps1 -AllowDirty -SkipTests -DistDir out/ci-dist -BuildDir out/release-ci

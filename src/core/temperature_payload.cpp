@@ -325,6 +325,14 @@ std::wstring EnsureTemperaturePayload(const std::wstring& runtimeDirectory, std:
         return (finalDirectory / files[0].name).wstring();
     }
 
+    // Non-elevated staging into an existing user-owned runtime directory:
+    // restore temporary owner-write (owner already holds implicit WRITE_DAC)
+    // and lock it back down after installing. Once elevated runs transfer
+    // ownership to Administrators this step fails for non-admins as intended.
+    if (!elevated) {
+        secure::GrantCurrentUserDirectoryRepairRights(runtime.wstring());
+    }
+
     // Stage in the parent directory (same volume, user-writable for non-admin
     // smoke runs) and only lock down DACLs after the files are written.
     const fs::path stagingParent = runtime.parent_path().empty() ? runtime : runtime.parent_path();

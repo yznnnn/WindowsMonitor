@@ -4,8 +4,43 @@
 
 ## [未发布]
 
-### 变更
+## [0.5.0] - 2026-12-31
 
+### 安全
+
+- 温度载荷目录（`%LOCALAPPDATA%\WindowsMonitor\runtime`）与私有字体缓存目录创建/复用时设置并校验保护 DACL（仅 SYSTEM/Administrators 可写，当前用户只读执行；提升运行时属主转为 Administrators），文件同样应用受保护只读 ACL，封堵普通权限进程在 CLR 加载 DLL 或 GDI 加载字库前替换文件的 TOCTOU 提权窗口；移除共享 `%TEMP%` 字体目录回退。
+- 字体缓存与载荷文件复用均改为全字节流式比对并原子替换写入，大小相同但内容不符也会重写；重新解析目录或写入时拒绝跟随符号链接/联接点（reparse point）。
+- 开机启动计划任务 SDDL 用户权限由完全控制收敛为 `0x1200A9`（只读/执行），`Principal.UserId` 与登录触发器 `UserId` 改用当前用户 SID 字符串；启用前校验同名任务归属（属于其他用户时不静默覆盖），启用状态与取消均核对 `Principal.UserId`。
+- 温度命名管道加 `PIPE_REJECT_REMOTE_CLIENTS` 与受限 DACL，随机化管道名并在连接后核对客户端进程 PID；温度数值校验 `strtod` 完整消费、`std::isfinite` 及 `-50~150°C` 合理范围；未换行缓冲上限 16 KB，异常时断开并提示。
+- 隐藏窗口白名单 `kShowMessage`，支持跨完整性级别的单实例唤起。
+
+### 修复与稳定性
+
+- `Sampler::Run`、`HardwareInventory` 工作线程、`TemperatureClient` 读取线程增加顶层异常兜底，`std::thread` 创建捕获 `std::system_error`；采样异常后重建差值基准避免恢复尖峰。
+- 温度管道句柄仅在 `Stop()` 的 `join()` 后统一关闭，配合 `stopEvent_` 与 `CancelIoEx` 取消阻塞 I/O；子进程绑定 `KILL_ON_JOB_CLOSE` Job Object，主程序退出或崩溃时不残留孤儿管理员 `SensorHost.exe`。
+- 文字绘制 Pass 统一清理入口并补充 RAII 作用域保护（修复 `BeginGdiMaskTextPass` 误调 `FlushGdiTextPass` 导致漏删 DC / 误 RestoreDC）；`Flyout::Paint` 在 GDI+ Graphics 离开作用域后再将位图合成到背景 DC。
+- `App::Run` 区分 `GetMessageW` 返回 `-1` 的错误路径并返回非零退出码；`taskbar_bar.cpp` 修改 `GWL_STYLE` 后补 `SWP_FRAMECHANGED` 刷新并更新过时注释引用。
+- 注册 `SetUnhandledExceptionFilter`，未处理异常时向 `%LOCALAPPDATA%\WindowsMonitor\crash\` 写入 minidump（仅保留最新 3 个，不弹阻塞弹窗）。
+- 温度辅助进程 `SensorHost`：以非零退出码与 `error` 行区分连接超时（3）、连接/写入失败（2）与 LHM 初始化/读取异常（1），主程序状态保留具体原因；采样循环用 `Stopwatch` 扣除本轮 `hardware.Update()` 耗时使周期收敛在 1 Hz；父端连接等待上限 20 秒。
+- 温度辅助进程意外退出或启动失败时，主程序 UI 看门狗按 5 秒节流自动重连，连续失败 3 次停止并保留提示（稳定运行 30 秒后重置计数），不阻塞 UI 线程。
+- 开机启动查询与修改移至后台线程：菜单直接读缓存勾选，切换乐观更新、后台串行执行并在失败时回滚提示；`HardwareInventory` 改用 `shared_ptr<const HardwareInfo>` 发布只读快照。
+- `release.ps1` 改为从 PE 资源精确提取 `RT_MANIFEST`（类型 24、ID 1）解析 XML 校验 `requireAdministrator`，并检查 `DllCharacteristics` 含 `DYNAMIC_BASE` 与 `NX_COMPAT`。
+
+### 性能
+
+- NVML 仅在适配器枚举时初始化一次读取驱动版本、CUDA 版本、PCI 与慢降温度阈值后立即卸载；删除无 UI 消费的每秒显卡频率/功耗轮询及死字段，稳态运行不再每秒加载/卸载 `nvml.dll`。
+- 采样计划拆出 `perCoreActive`：仅详情弹窗打开时挂载 PDH 每核计数器；任务栏 AllMetrics 模式只采集 GPU 占用/显存，不再枚举每核实例。
+- 网速采样区分全量/轻量模式：任务栏轻量路径跳过 `GetIpInterfaceEntry` 与单播地址枚举并复用元数据缓存，修改接口跃点后立即失效缓存。
+- 手动暂停与锁屏/睡眠时采样线程改为 `WaitForMultipleObjects(..., INFINITE)` 深度休眠（状态变化即时唤醒，暂停期间采样循环执行 0 次），恢复首帧重建基准。
+- 任务栏监控条位置/DPI 未变时不重复 `SetWindowPos`，记录上一帧 `RenderState` 未变化跳过重绘，全屏 D3D/演示模式遮挡时跳过重绘；`EnumWindows` 仅在窗口失效或 10 秒兜底时执行。
+- `HFONT` 改为进程级缓存，遮罩文字离屏 `HDC`/DIB 按尺寸复用，`PatBlt` 清屏范围缩小到当前文字包围盒；任务栏波形分桶改为单次遍历；PDH 数组读取复用字节缓冲与字符串容量，GPU 引擎聚合改用 `uint64_t` 整数键。
+- 托盘提示文本未变时不发送 `NIM_MODIFY`；移除每次快照到达时的主题注册表轮询，主题仅由 `WM_SETTINGCHANGE` 与初始化/设置切换驱动。
+
+### 构建、CI 与合规
+
+- CI push 触发分支由 `master` 修正为 `main`；新增 w64devkit GCC + Ninja 发布工具链构建、`ctest` 与 `release.ps1 -AllowDirty` 冒烟矩阵（固定 w64devkit 2.12.1 SHA-256），`actions/checkout` 与 `actions/cache` 固定完整提交 SHA。
+- Release 加固参数：MSVC 开启 `/guard:cf`、`/CETCOMPAT`、`/DYNAMICBASE`、`/NXCOMPAT`，GCC 开启 `-fstack-protector-strong` 与 `-Wl,--dynamicbase,--nxcompat`。
+- 第三方许可证与字体 OFL 全文作为 RCDATA（ID 205）内嵌进单文件 exe，托盘“关于”弹窗提供可滚动查看窗口；`third_party/librehardwaremonitor/README.md` 记录 12 个 vendored DLL 的 SHA-256；`licenses.zip` 仍作为 GitHub Release 推荐附件。
 - 发布产物目录由 `dist/` 调整为 `release/<version>/`，`release/` 与 `out/` 保持被 `.gitignore` 忽略。
 
 ## [0.4.2] - 2026-12-23

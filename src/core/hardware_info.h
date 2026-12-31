@@ -23,8 +23,9 @@ public:
     bool Start();
 
     // Never queries WMI and returns nullptr until the worker has published a
-    // result. The returned pointer remains valid for this object's lifetime.
-    const HardwareInfo* TryGet() const;
+    // result. Returns a shared snapshot pointer so the caller owns lifetime
+    // independently of the inventory state lock.
+    std::shared_ptr<const HardwareInfo> TryGet() const;
 
 private:
     struct State;

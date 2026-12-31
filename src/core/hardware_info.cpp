@@ -458,7 +458,7 @@ HardwareInfo CollectHardwareInfo() {
 
 struct HardwareInventory::State {
     mutable std::mutex mutex;
-    std::optional<HardwareInfo> info;
+    std::shared_ptr<const HardwareInfo> info;
 };
 
 HardwareInventory::HardwareInventory() : state_(std::make_shared<State>()) {}
@@ -474,9 +474,9 @@ bool HardwareInventory::Start() {
     try {
         std::thread worker([state = std::move(state)] {
             try {
-                HardwareInfo info = CollectHardwareInfo();
+                auto info = std::make_shared<HardwareInfo>(CollectHardwareInfo());
                 std::lock_guard<std::mutex> lock(state->mutex);
-                state->info.emplace(std::move(info));
+                state->info = std::move(info);
             } catch (...) {
                 // Leave state->info empty so views show unavailable instead of
                 // letting an exception escape the detached thread and terminate.
@@ -494,9 +494,9 @@ bool HardwareInventory::Start() {
     }
 }
 
-const HardwareInfo* HardwareInventory::TryGet() const {
+std::shared_ptr<const HardwareInfo> HardwareInventory::TryGet() const {
     std::lock_guard<std::mutex> lock(state_->mutex);
-    return state_->info ? &*state_->info : nullptr;
+    return state_->info;
 }
 
 }  // namespace wm

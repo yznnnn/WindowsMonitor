@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -16,6 +17,7 @@ struct NetworkMetricRequest;
 }
 
 class Flyout;
+struct AutostartCacheState;
 class HardwareInventory;
 class Sampler;
 class TaskbarBar;
@@ -38,8 +40,11 @@ private:
     static constexpr UINT kTrayMessage = WM_APP + 1;
     static constexpr UINT kShowMessage = WM_APP + 3;
     static constexpr UINT kTaskbarBarClickMessage = WM_APP + 6;
+    static constexpr UINT kAutostartQueryDoneMessage = WM_APP + 11;
+    static constexpr UINT kAutostartOpDoneMessage = WM_APP + 12;
     static constexpr UINT kTrayIconId = 1;
     static constexpr UINT_PTR kHardwareReadyTimerId = 1;
+    static constexpr UINT_PTR kTemperatureWatchdogTimerId = 2;
 
     static LRESULT CALLBACK HiddenWindowProc(HWND window, UINT message, WPARAM wParam,
                                              LPARAM lParam);
@@ -63,6 +68,11 @@ private:
     void HandleUiAction(int action, int value);
     LRESULT HandleNetworkMetricRequest(const ui::NetworkMetricRequest& request);
     void RefreshFlyout();
+    void StartAutostartStatusQuery();
+    void LaunchAutostartChange(bool target, std::uint64_t generation);
+    void EnsureTemperatureWatchdog();
+    void TickTemperatureWatchdog();
+    void ResetTemperatureRetryState();
     const HardwareInfo* CurrentHardwareInfo() const;
     RECT GetTrayAnchor(bool& anchorValid) const;
     std::wstring MakeTooltip() const;
@@ -96,6 +106,18 @@ private:
     bool paused_ = false;
     bool taskbarBarEnabled_ = true;
     bool temperatureEnabled_ = false;
+    std::shared_ptr<AutostartCacheState> autostartState_;
+    bool autostartKnown_ = false;
+    bool autostartEnabled_ = false;
+    std::uint64_t autostartOpGeneration_ = 0;
+
+    int temperatureRetryAttempts_ = 0;
+    int temperatureStableSeconds_ = 0;
+    ULONGLONG temperatureNextRetryTickMs_ = 0;
+    bool temperatureWatchdogActive_ = false;
+    bool temperatureLastElevate_ = false;
+
+    mutable std::shared_ptr<const HardwareInfo> hardwareSnapshot_;
 };
 
 }  // namespace wm

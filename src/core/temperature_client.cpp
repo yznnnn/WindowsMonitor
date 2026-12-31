@@ -92,6 +92,10 @@ bool TemperatureClient::Start(bool elevate) {
         CloseHandle(stopEvent_);
         stopEvent_ = nullptr;
     }
+    if (job_ != nullptr) {
+        CloseHandle(job_);
+        job_ = nullptr;
+    }
     childPid_ = 0;
 
     {
@@ -196,6 +200,24 @@ bool TemperatureClient::Start(bool elevate) {
     }
 
     childPid_ = info.hProcess != nullptr ? GetProcessId(info.hProcess) : 0;
+
+    // Bind the helper to a kill-on-close Job Object so a crashed or forcibly
+    // terminated main process never leaves an orphaned admin SensorHost behind.
+    // AssignProcessToJobObject can fail if already in a restrictive Job; in that
+    // case best-effort degrade without blocking temperature startup.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job != nullptr) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limitInfo{};
+        limitInfo.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limitInfo,
+                                    sizeof(limitInfo)) != FALSE &&
+            info.hProcess != nullptr &&
+            AssignProcessToJobObject(job, info.hProcess) != FALSE) {
+            job_ = job;
+        } else {
+            CloseHandle(job);
+        }
+    }
     if (info.hProcess != nullptr) {
         CloseHandle(info.hProcess);
     }
@@ -223,6 +245,10 @@ bool TemperatureClient::Start(bool elevate) {
         stopEvent_ = nullptr;
         std::lock_guard<std::mutex> lock(stateMutex_);
         state_.status = L"无法启动温度通信线程";
+        if (job_ != nullptr) {
+            CloseHandle(job_);
+            job_ = nullptr;
+        }
         return false;
     }
     return true;
@@ -243,6 +269,11 @@ void TemperatureClient::Stop() {
     if (pipe_ != nullptr) {
         CloseHandle(pipe_);
         pipe_ = nullptr;
+    }
+    // Closing the last Job handle terminates any still-running helper child.
+    if (job_ != nullptr) {
+        CloseHandle(job_);
+        job_ = nullptr;
     }
     if (stopEvent_ != nullptr) {
         CloseHandle(stopEvent_);
@@ -269,7 +300,14 @@ void TemperatureClient::ReaderLoop() {
         running_.store(false, std::memory_order_release);
         std::lock_guard<std::mutex> lock(stateMutex_);
         state_.connected = false;
-        state_.status = finalStatus;
+        const bool stopped = stopRequested_.load(std::memory_order_acquire);
+        if (!stopped && !state_.status.empty() &&
+            state_.status != L"温度辅助进程已连接" && state_.status != finalStatus) {
+            // Preserve a specific SensorHost `error` reason in the status line.
+            state_.status = finalStatus + L"（" + state_.status + L"）";
+        } else {
+            state_.status = finalStatus;
+        }
         state_.readings.clear();
         pending_.clear();
     };
@@ -289,13 +327,17 @@ void TemperatureClient::ReaderLoop() {
         bool ok = connected != FALSE || connectError == ERROR_PIPE_CONNECTED;
         if (!ok && connectError == ERROR_IO_PENDING) {
             HANDLE waits[2] = {connectEvent.value, stopEvent_};
-            const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+            // Bound the connect wait so an exited/never-connected helper does
+            // not leave ReaderLoop blocked forever (enables App auto-retry).
+            const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, 20000);
             if (wait != WAIT_OBJECT_0) {
                 CancelIoEx(pipe_, &connectOverlapped);
                 DWORD ignoredBytes = 0;
                 GetOverlappedResult(pipe_, &connectOverlapped, &ignoredBytes, TRUE);
                 normalStop = stopRequested_.load(std::memory_order_acquire);
-                finalStatus = normalStop ? L"温度监控未启用" : L"无法连接温度辅助进程";
+                finalStatus = normalStop ? L"温度监控未启用"
+                                         : (wait == WAIT_TIMEOUT ? L"连接温度辅助进程超时"
+                                                                 : L"无法连接温度辅助进程");
                 DisconnectNamedPipe(pipe_);
                 finish();
                 return;

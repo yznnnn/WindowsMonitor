@@ -57,6 +57,9 @@ MPL-2.0 组件的对应源码可从上游获取：
 
 ## 发布包中的许可文件
 
-`tools/release.ps1` 会把本声明、项目 `LICENSE` 和上述五份第三方许可证原文收集到
+本声明及上述第三方许可证、字体 OFL 全文也会内嵌进 `WindowsMonitor.exe`（资源 ID 205），
+可直接在主程序托盘右键菜单“关于 WindowsMonitor”弹窗中选择查看，单独转发裸 exe 时许可声明不会丢失。
+
+`tools/release.ps1` 仍会把本声明、项目 `LICENSE` 和上述五份第三方许可证原文收集到
 `release/<version>/WindowsMonitor-<version>-win-x64-licenses.zip`，并在 `release/<version>/` 目录保留 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`。
-分发可执行文件时请一并提供该许可压缩包，不要只分发单独的 exe。
+GitHub Release 发布时仍建议同时上传 `licenses.zip` 作为推荐归档方式。

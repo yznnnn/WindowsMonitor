@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
@@ -72,14 +73,15 @@ namespace WindowsMonitor.SensorHost
                              sensor.Value.Value.ToString("0.##", CultureInfo.InvariantCulture));
         }
 
-        private static void Main(string[] args)
+        private static int Main(string[] args)
         {
             if (args.Length < 1)
             {
-                return;
+                return 2;
             }
 
             NamedPipeClientStream pipe = null;
+            int exitCode = 0;
             try
             {
                 pipe = new NamedPipeClientStream(".", args[0], PipeDirection.Out);
@@ -106,8 +108,10 @@ namespace WindowsMonitor.SensorHost
                     {
                         computer.Open();
                         bool elevated = IsElevated();
+                        Stopwatch cycleTimer = Stopwatch.StartNew();
                         while (true)
                         {
+                            cycleTimer.Restart();
                             writer.WriteLine("begin");
                             writer.WriteLine("info\televated\t" + (elevated ? "1" : "0"));
 
@@ -153,13 +157,16 @@ namespace WindowsMonitor.SensorHost
                             }
 
                             writer.WriteLine("end");
-                            Thread.Sleep(1000);
+                            long elapsedMs = cycleTimer.ElapsedMilliseconds;
+                            int sleepMs = (int)Math.Max(100L, 1000L - elapsedMs);
+                            Thread.Sleep(sleepMs);
                         }
                     }
                     catch (Exception exception)
                     {
                         writer.WriteLine("error\t" + Clean(exception.GetType().Name + ": " +
                                                            exception.Message));
+                        exitCode = 1;
                     }
                     finally
                     {
@@ -169,8 +176,26 @@ namespace WindowsMonitor.SensorHost
             }
             catch (Exception exception)
             {
-                // The parent may have exited; there is nowhere useful to report this.
-                string ignored = exception.Message;
+                // Report connect timeout (exit 3) separately from other failures (exit 2).
+                exitCode = exception is TimeoutException ? 3 : 2;
+                try
+                {
+                    if (pipe != null && pipe.IsConnected)
+                    {
+                        using (StreamWriter errorWriter = new StreamWriter(
+                                   pipe, new UTF8Encoding(false), 1024, true))
+                        {
+                            errorWriter.AutoFlush = true;
+                            errorWriter.NewLine = "\n";
+                            errorWriter.WriteLine("error\t" + Clean(
+                                exception.GetType().Name + ": " + exception.Message));
+                        }
+                    }
+                }
+                catch
+                {
+                    // Pipe write failed (parent exited); exit code still reports failure.
+                }
             }
             finally
             {
@@ -179,6 +204,7 @@ namespace WindowsMonitor.SensorHost
                     pipe.Dispose();
                 }
             }
+            return exitCode;
         }
     }
 }

@@ -105,11 +105,83 @@ if ($versionInfo.OriginalFilename -ne 'WindowsMonitor.exe') {
 }
 Write-Host "Version resource verified: FileVersion $expectedFileVersion, ProductVersion $version"
 
-$exeText = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($exePath))
-if (-not $exeText.Contains('requireAdministrator')) {
-    throw 'The WindowsMonitor.exe manifest does not request administrator elevation.'
+# Extract RT_MANIFEST (resource type 24, ID 1) from the PE resource table and
+# verify requestedExecutionLevel via XML parsing, rather than scanning raw exe
+# bytes which could match unrelated data strings.
+if (-not ('WindowsMonitorRelease.ManifestResourceReader' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace WindowsMonitorRelease
+{
+    public static class ManifestResourceReader
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadLibraryExW(string lpFileName, IntPtr hFile, uint dwFlags);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr FindResourceW(IntPtr hModule, IntPtr lpName, IntPtr lpType);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint SizeofResource(IntPtr hModule, IntPtr hResInfo);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr LoadResource(IntPtr hModule, IntPtr hResInfo);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr LockResource(IntPtr hResData);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool FreeLibrary(IntPtr hModule);
+
+        public static string ReadManifest(string path)
+        {
+            const uint LoadLibraryAsDatafile = 0x00000002;
+            IntPtr module = LoadLibraryExW(path, IntPtr.Zero, LoadLibraryAsDatafile);
+            if (module == IntPtr.Zero)
+            {
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "LoadLibraryExW failed");
+            }
+            try
+            {
+                IntPtr resource = FindResourceW(module, new IntPtr(1), new IntPtr(24));
+                if (resource == IntPtr.Zero)
+                {
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "RT_MANIFEST not found");
+                }
+                uint size = SizeofResource(module, resource);
+                IntPtr data = LoadResource(module, resource);
+                IntPtr pointer = data != IntPtr.Zero ? LockResource(data) : IntPtr.Zero;
+                if (pointer == IntPtr.Zero || size == 0)
+                {
+                    throw new InvalidOperationException("RT_MANIFEST resource is empty.");
+                }
+                byte[] bytes = new byte[size];
+                Marshal.Copy(pointer, bytes, 0, (int)size);
+                return System.Text.Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+            }
+            finally
+            {
+                FreeLibrary(module);
+            }
+        }
+    }
 }
-Write-Host 'Manifest check passed: WindowsMonitor.exe requests requireAdministrator.'
+'@
+}
+$manifestText = [WindowsMonitorRelease.ManifestResourceReader]::ReadManifest($exePath)
+try {
+    $manifestXml = [xml]$manifestText
+} catch {
+    throw "RT_MANIFEST is not valid XML: $($_.Exception.Message)"
+}
+$execLevelNode = $manifestXml.SelectSingleNode("//*[local-name()='requestedExecutionLevel']")
+$execLevel = if ($null -ne $execLevelNode) { $execLevelNode.GetAttribute('level') } else { '' }
+if ($execLevel -ne 'requireAdministrator') {
+    throw "The WindowsMonitor.exe RT_MANIFEST requests '$execLevel', expected 'requireAdministrator'."
+}
+Write-Host 'Manifest check passed: RT_MANIFEST (type 24, ID 1) requests requireAdministrator.'
 
 $objdumpOutput = & objdump -p $exePath
 if ($LASTEXITCODE -ne 0) {
@@ -125,6 +197,14 @@ $imports = @(
 $imports = @($imports | Sort-Object -Unique)
 if ($imports.Count -eq 0) {
     throw 'No DLL imports were found; the import check cannot confirm that the artifact is self-contained.'
+}
+$dllCharsMatch = [regex]::Match(($objdumpOutput -join "`n"), 'DllCharacteristics\s+([0-9A-Fa-f]+)')
+if (-not $dllCharsMatch.Success) {
+    throw 'objdump did not report PE DllCharacteristics; cannot verify ASLR/DEP flags.'
+}
+$dllCharacteristics = [Convert]::ToUInt32($dllCharsMatch.Groups[1].Value, 16)
+if (($dllCharacteristics -band 0x0040) -eq 0 -or ($dllCharacteristics -band 0x0100) -eq 0) {
+    throw "PE DllCharacteristics 0x$($dllCharacteristics.ToString('X')) is missing DYNAMIC_BASE (0x40) or NX_COMPAT (0x100)."
 }
 $system32 = Join-Path $env:SystemRoot 'System32'
 foreach ($dll in $imports) {
@@ -147,7 +227,11 @@ function Invoke-WindowsMonitorCli {
         if (Test-Path -LiteralPath $errorPath) {
             $errorText = Get-Content -LiteralPath $errorPath -Raw
         }
-        throw "WindowsMonitor $Argument failed with exit code $($process.ExitCode). $errorText"
+        $stdOutText = ''
+        if (Test-Path -LiteralPath $OutputPath) {
+            $stdOutText = Get-Content -LiteralPath $OutputPath -Raw
+        }
+        throw "WindowsMonitor $Argument failed with exit code $($process.ExitCode). $errorText $stdOutText"
     }
     if (Test-Path -LiteralPath $errorPath) {
         Remove-Item -LiteralPath $errorPath -Force

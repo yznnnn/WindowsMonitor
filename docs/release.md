@@ -2,12 +2,12 @@
 
 ## 版本号
 
-仓库根目录的 [`VERSION`](../VERSION) 是产品版本的唯一可写来源，当前为 `0.4.2`，遵循 SemVer 2.0.0：
+仓库根目录的 [`VERSION`](../VERSION) 是产品版本的唯一可写来源，当前为 `0.5.0`，遵循 SemVer 2.0.0：
 
 - 功能新增提升 `MINOR`，兼容性修复提升 `PATCH`，不兼容变更提升 `MAJOR`。已发布的版本号不重写，修复后发新版本。
-- 预发布版本写成 `0.4.2-rc.1`；Git tag 在版本前加 `v`，例如 `v0.4.2`。正式发布要求 tag 正好指向 `HEAD`。
+- 预发布版本写成 `0.5.0-rc.1`；Git tag 在版本前加 `v`，例如 `v0.5.0`。正式发布要求 tag 正好指向 `HEAD`。
 - CMake 读取 `VERSION` 生成构建目录下的 `generated/wm_version.h`、`windowsmonitor_version.rc` 和 `WindowsMonitor.manifest`，不要手动修改生成文件。
-- Windows 版本资源包含两个视图：`FileVersion` 固定四段数值（`0.4.2` 对应 `0.4.2.0`），`ProductVersion` 字符串保留完整 SemVer（含预发布后缀）。数值视图无法表达 `-rc.1`，也不参与预发布排序。
+- Windows 版本资源包含两个视图：`FileVersion` 固定四段数值（`0.5.0` 对应 `0.5.0.0`），`ProductVersion` 字符串保留完整 SemVer（含预发布后缀）。数值视图无法表达 `-rc.1`，也不参与预发布排序。
 - `VERSION` 变更后 CMake 会自动重新配置；详情弹窗、托盘菜单“关于”、`--version`、PE 版本资源使用同一份版本号。界面同时显示构建时的提交短哈希。
 
 ## 发布产物
@@ -15,7 +15,7 @@
 正式产物只有一个可执行文件：
 
 ```text
-release\0.4.2\WindowsMonitor-0.4.2-win-x64.exe
+release\0.5.0\WindowsMonitor-0.5.0-win-x64.exe
 ```
 
 它会导入的 DLL 只来自 Windows 系统目录（`KERNEL32`、`USER32`、`GDI32`、`gdiplus`、`pdh`、`dxgi`、`bcrypt` 等），不依赖 VC++ 运行库，也不要求主程序旁边放任何文件。主程序 manifest 为 `requireAdministrator`：每次启动都会弹出 UAC，确认后以管理员权限运行。诊断探针、温度探针、校准和测试工具仍是 `asInvoker`。可选温度功能的 13 个文件（辅助进程 exe + LibreHardwareMonitorLib 0.9.6 及其 11 个依赖 DLL）作为 RCDATA 内嵌在同一个 exe 中：
@@ -30,7 +30,7 @@ release\0.4.2\WindowsMonitor-0.4.2-win-x64.exe
 
 - `SHA256SUMS`：本次生成的 `WindowsMonitor-<version>-win-x64.exe` 的 SHA-256，用于检查下载完整性。
 - `WindowsMonitor-<version>-win-x64.release.json`：版本、commit、tag、dirty 标记、构建时间、编译器、CMake 版本、导入的 DLL 列表和 SHA-256。
-- `LICENSE`、`THIRD_PARTY_NOTICES.md` 和 `WindowsMonitor-<version>-win-x64-licenses.zip`：项目 MIT 许可证与第三方组件许可文本。发布脚本自动从仓库根目录与 `third_party/`、`resources/fonts/` 收集，随二进制附件一起分发。
+- `LICENSE`、`THIRD_PARTY_NOTICES.md` 和 `WindowsMonitor-<version>-win-x64-licenses.zip`：项目 MIT 许可证与第三方组件许可文本。发布脚本自动从仓库根目录与 `third_party/`、`resources/fonts/` 收集，随二进制附件一起分发。第三方许可全文同时内嵌在 exe 的 RCDATA（ID 205）中，可在托盘“关于”弹窗查看，因此单独转发裸 exe 也不丢失许可声明。
 
 它们不是运行依赖，可以不随 exe 一起复制。当前不生成 PDB；将来如附带 PDB，应放在单独文件而不是 exe 内。
 
@@ -44,7 +44,7 @@ $env:Path = "C:\path\to\w64devkit\bin;$env:Path"
 
 1. 修改 `VERSION`、`CHANGELOG.md` 和需要更新的文档；运行测试。
 2. 提交全部修改。
-3. 创建指向该提交的 tag：`git tag -a v0.4.2 -m "WindowsMonitor 0.4.2"`。
+3. 创建指向该提交的 tag：`git tag -a v0.5.0 -m "WindowsMonitor 0.5.0"`。
 4. 运行发布脚本：
 
 ```powershell
@@ -60,7 +60,7 @@ pwsh -File .\tools\release.ps1
 - `VERSION` 格式和 Windows 四段版本号的对应关系；
 - 使用 w64devkit 配置并构建 Release；强制 `WM_REQUIRE_SENSORHOST=ON`，找不到 C# 编译器时配置直接失败，不会悄悄发出没有温度载荷的包；
 - 运行 `ctest`（可用 `-SkipTests` 跳过，但正式发布不要跳过）；
-- `FileVersionInfo` 与 `VERSION` 一致，并确认主程序 manifest 含 `requireAdministrator`；
+- `FileVersionInfo` 与 `VERSION` 一致，并从 PE 资源精确提取 `RT_MANIFEST`（类型 24、ID 1）解析 XML 确认 `requestedExecutionLevel` 为 `requireAdministrator`，同时检查 `DllCharacteristics` 含 `DYNAMIC_BASE` 与 `NX_COMPAT`；
 - 用 `objdump -p` 确认每个导入 DLL 都存在于 `%SystemRoot%\System32`；出现 `libstdc++`/`libgcc` 等依赖会失败；
 - 把只有 `WindowsMonitor.exe` 的空目录里的 exe 复制到临时目录，用 `RunAsInvoker` 兼容层运行 `--version` 和 `--prepare-temperature`，确认版本输出和温度载荷解包不依赖旁边文件；兼容层只用于不让 UAC 卡住本地冒烟，正常启动仍走 `requireAdministrator`；
 - 写入 `release\<version>\`，生成只覆盖当前版本 exe 的校验和、发布元数据，以及包含项目与第三方许可文本的 `licenses.zip`。
@@ -92,6 +92,6 @@ pwsh -File .\tools\release.ps1
 ## 待办
 
 - 代码签名（SHA-256 + RFC 3161 时间戳）；当前没有证书，正式发布前至少保留 `SHA256SUMS` 并说明未签名。
-- GitHub Actions 工作流 `ci.yml` 负责在 Windows 上构建并运行测试；tag 触发的自动发布和签名仍需后续接入。
+- GitHub Actions 工作流 `ci.yml` 已覆盖 MSVC 与 w64devkit GCC/Ninja 构建、测试及 `release.ps1` 发布冒烟；tag 触发的自动发布和签名仍需后续接入。
 - 安装包、自动更新和 24 小时 soak test 尚未实现。
 - 温度功能仍使用系统 .NET Framework 4.8；若将来要求彻底不依赖 .NET，需要单独评估 NativeAOT 或原生实现，不属于当前发布机制。

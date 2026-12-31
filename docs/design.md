@@ -169,7 +169,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 根目录 `VERSION` 是 SemVer 2.0.0 版本号的唯一可写来源；CMake 生成 `wm_version.h`、Windows `VERSIONINFO` 和 `requireAdministrator` manifest（仅主程序；诊断、测试工具保持 `asInvoker`）。`FileVersion` 为四段数值，`ProductVersion` 保留完整 SemVer 字符串。每次启动主程序都有 UAC 确认。
 - Git tag 为 `v<VERSION>`；`tools/release.ps1` 默认校验工作树干净且 `HEAD` 正好带有该 tag，`-AllowDirty` 仅用于本地验证。
 - 产物为 `release\<version>\WindowsMonitor-<version>-win-x64.exe`，附带 `SHA256SUMS` 和 `.release.json` 来源信息。脚本检查导入表只包含 Windows 系统 DLL，并在只含单个 exe 的空目录中做版本输出和温度载荷解包冒烟测试。
-- 仅本机 w64devkit 发布；CI 已覆盖 MSVC 构建与测试（见 `.github/workflows/ci.yml`）；代码签名、安装包和自动更新待后续实现。
+- 发布构建使用 w64devkit GCC/Ninja；CI 已覆盖 MSVC 与 GCC/Ninja 构建测试及 `release.ps1` 冒烟（见 `.github/workflows/ci.yml`）；代码签名、安装包和自动更新待后续实现。
 
 ## 后续阶段
 

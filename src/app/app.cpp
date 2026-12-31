@@ -23,10 +23,24 @@
 #include <wtsapi32.h>
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace wm {
+
+struct AutostartCacheState {
+    std::mutex mutex;
+    std::mutex opMutex;
+    std::atomic<std::uint64_t> latestRequested{0};
+    bool initialQueryDone = false;
+    bool initialQueryEnabled = false;
+    bool known = false;
+    bool enabled = false;
+};
+
 namespace {
 
 enum : UINT {
@@ -53,6 +67,231 @@ bool IsProcessElevated() {
                                          &size);
     CloseHandle(token);
     return got != FALSE && elevation.TokenIsElevated != 0;
+}
+
+constexpr UINT kLicenseClosedMessage = WM_APP + 13;
+constexpr wchar_t kLicenseClassName[] = L"WindowsMonitor.LicenseWindow";
+
+struct LicenseDialogState {
+    HFONT font = nullptr;
+    HWND edit = nullptr;
+    HWND okButton = nullptr;
+    HWND owner = nullptr;
+};
+
+std::wstring LoadEmbeddedLicenseText() {
+    const HMODULE module = GetModuleHandleW(nullptr);
+    const HRSRC resource =
+        FindResourceW(module, MAKEINTRESOURCEW(205), RT_RCDATA);
+    if (resource == nullptr) {
+        return L"未找到内嵌许可资源。";
+    }
+    const DWORD size = SizeofResource(module, resource);
+    const HGLOBAL loaded = LoadResource(module, resource);
+    const void* data = loaded != nullptr ? LockResource(loaded) : nullptr;
+    if (data == nullptr || size == 0) {
+        return L"内嵌许可资源为空。";
+    }
+    const int wideLen = MultiByteToWideChar(
+        CP_UTF8, 0, static_cast<const char*>(data), static_cast<int>(size), nullptr, 0);
+    if (wideLen <= 0) {
+        return L"许可文本解码失败。";
+    }
+    std::wstring raw(static_cast<std::size_t>(wideLen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, static_cast<const char*>(data), static_cast<int>(size),
+                        raw.data(), wideLen);
+    std::wstring normalized;
+    normalized.reserve(raw.size() + raw.size() / 16);
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == L'\r') {
+            continue;
+        }
+        if (raw[i] == L'\n') {
+            normalized += L"\r\n";
+        } else {
+            normalized.push_back(raw[i]);
+        }
+    }
+    return normalized;
+}
+
+void LayoutLicenseDialog(HWND dialog, LicenseDialogState* state) {
+    if (state == nullptr) {
+        return;
+    }
+    RECT client{};
+    GetClientRect(dialog, &client);
+    const int width = client.right - client.left;
+    const int height = client.bottom - client.top;
+    const int margin = 12;
+    const int buttonWidth = 88;
+    const int buttonHeight = 30;
+    if (state->edit != nullptr) {
+        SetWindowPos(state->edit, nullptr, margin, margin,
+                     std::max(10, width - 2 * margin),
+                     std::max(10, height - buttonHeight - 3 * margin),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (state->okButton != nullptr) {
+        SetWindowPos(state->okButton, nullptr, width - buttonWidth - margin,
+                     height - buttonHeight - margin, buttonWidth, buttonHeight,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+LRESULT CALLBACK LicenseDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto* state = reinterpret_cast<LicenseDialogState*>(
+        GetWindowLongPtrW(dialog, GWLP_USERDATA));
+    switch (message) {
+        case WM_SIZE:
+            LayoutLicenseDialog(dialog, state);
+            return 0;
+
+        case WM_COMMAND:
+            if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL) {
+                DestroyWindow(dialog);
+                return 0;
+            }
+            break;
+
+        case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE) {
+                DestroyWindow(dialog);
+                return 0;
+            }
+            break;
+
+        case WM_CLOSE:
+            DestroyWindow(dialog);
+            return 0;
+
+        case WM_NCDESTROY: {
+            const LRESULT result = DefWindowProcW(dialog, message, wParam, lParam);
+            if (state != nullptr) {
+                if (state->font != nullptr) {
+                    DeleteObject(state->font);
+                }
+                const HWND owner = state->owner;
+                delete state;
+                SetWindowLongPtrW(dialog, GWLP_USERDATA, 0);
+                if (owner != nullptr && IsWindow(owner)) {
+                    PostMessageW(owner, kLicenseClosedMessage, 0, 0);
+                }
+            }
+            return result;
+        }
+
+        default:
+            break;
+    }
+    return DefWindowProcW(dialog, message, wParam, lParam);
+}
+
+void ShowLicenseDialog(HWND owner) {
+    static bool classRegistered = false;
+    if (!classRegistered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = &LicenseDialogProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        wc.lpszClassName = kLicenseClassName;
+        if (RegisterClassExW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            classRegistered = true;
+        }
+    }
+
+    const std::wstring text = LoadEmbeddedLicenseText();
+    auto* state = new LicenseDialogState();
+    state->owner = owner;
+    NONCLIENTMETRICSW metrics{};
+    metrics.cbSize = sizeof(metrics);
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) != FALSE) {
+        state->font = CreateFontIndirectW(&metrics.lfMessageFont);
+    }
+
+    UINT dpi = owner != nullptr ? GetDpiForWindow(owner) : 96;
+    if (dpi == 0) {
+        dpi = 96;
+    }
+    const int width = static_cast<int>(820.0 * dpi / 96.0);
+    const int height = static_cast<int>(600.0 * dpi / 96.0);
+    RECT work{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int workW = static_cast<int>(work.right - work.left);
+    const int workH = static_cast<int>(work.bottom - work.top);
+    const int x = static_cast<int>(work.left) + std::max(0, (workW - width) / 2);
+    const int y = static_cast<int>(work.top) + std::max(0, (workH - height) / 2);
+
+    HWND dialog = CreateWindowExW(
+        WS_EX_DLGMODALFRAME, kLicenseClassName, L"第三方许可声明",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME, x, y, width, height, owner, nullptr,
+        GetModuleHandleW(nullptr), nullptr);
+    if (dialog == nullptr) {
+        if (state->font != nullptr) {
+            DeleteObject(state->font);
+        }
+        delete state;
+        return;
+    }
+    SetWindowLongPtrW(dialog, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+
+    state->edit = CreateWindowExW(
+        WS_EX_CLIENTEDGE, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL |
+            WS_TABSTOP,
+        0, 0, 10, 10, dialog, reinterpret_cast<HMENU>(static_cast<INT_PTR>(1)),
+        GetModuleHandleW(nullptr), nullptr);
+    state->okButton = CreateWindowExW(
+        0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 0, 10,
+        10, dialog, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDOK)),
+        GetModuleHandleW(nullptr), nullptr);
+    if (state->font != nullptr) {
+        if (state->edit != nullptr) {
+            SendMessageW(state->edit, WM_SETFONT, reinterpret_cast<WPARAM>(state->font), TRUE);
+        }
+        if (state->okButton != nullptr) {
+            SendMessageW(state->okButton, WM_SETFONT,
+                         reinterpret_cast<WPARAM>(state->font), TRUE);
+        }
+    }
+    if (state->edit != nullptr) {
+        SetWindowTextW(state->edit, text.c_str());
+        SendMessageW(state->edit, EM_SETSEL, 0, 0);
+    }
+    LayoutLicenseDialog(dialog, state);
+
+    if (owner != nullptr) {
+        EnableWindow(owner, FALSE);
+    }
+    ShowWindow(dialog, SW_SHOW);
+    UpdateWindow(dialog);
+    if (state->okButton != nullptr) {
+        SetFocus(state->okButton);
+    }
+
+    MSG msg{};
+    for (;;) {
+        const BOOL ret = GetMessageW(&msg, nullptr, 0, 0);
+        if (ret == 0) {
+            PostQuitMessage(static_cast<int>(msg.wParam));
+            break;
+        }
+        if (ret == -1 || !IsWindow(dialog)) {
+            break;
+        }
+        if (!IsDialogMessageW(dialog, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (IsWindow(dialog)) {
+        DestroyWindow(dialog);
+    }
+    if (owner != nullptr) {
+        EnableWindow(owner, TRUE);
+    }
 }
 
 }  // namespace
@@ -130,6 +369,7 @@ bool App::Initialize() {
     // Allow cross-integrity single-instance wake-up (for example when a second
     // instance runs at a lower integrity level via RunAsInvoker).
     ChangeWindowMessageFilterEx(window_, kShowMessage, MSGFLT_ALLOW, nullptr);
+    autostartState_ = std::make_shared<AutostartCacheState>();
 
     tray_ = std::make_unique<TrayIcon>(window_, kTrayMessage, kTrayIconId);
     flyout_ = std::make_unique<Flyout>(instance_, window_);
@@ -154,15 +394,22 @@ bool App::Initialize() {
     taskbarBarEnabled_ = LoadTaskbarBarEnabled();
     temperatureEnabled_ = LoadTemperatureEnabled();
     if (temperatureEnabled_) {
+        temperatureLastElevate_ = false;
         temperature_ = std::make_unique<TemperatureClient>();
         temperature_->Start(false);
+        EnsureTemperatureWatchdog();
     }
     RefreshTemperatureState();
     UpdateBarsAndDetails();
+    StartAutostartStatusQuery();
     return true;
 }
 
 void App::Cleanup() {
+    if (temperatureWatchdogActive_ && window_ != nullptr) {
+        KillTimer(window_, kTemperatureWatchdogTimerId);
+        temperatureWatchdogActive_ = false;
+    }
     if (sampler_) {
         sampler_->Stop();
         sampler_.reset();
@@ -279,6 +526,32 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return ERROR_INVALID_PARAMETER;
         }
 
+        case kAutostartQueryDoneMessage:
+            if (!autostartKnown_ && autostartState_) {
+                std::lock_guard<std::mutex> lock(autostartState_->mutex);
+                if (autostartState_->initialQueryDone) {
+                    autostartEnabled_ = autostartState_->initialQueryEnabled;
+                    autostartKnown_ = true;
+                }
+            }
+            return 0;
+
+        case kAutostartOpDoneMessage: {
+            const auto generation = static_cast<std::uint64_t>(wParam);
+            const bool ok = (lParam & 1) != 0;
+            const bool target = (lParam & 2) != 0;
+            if (generation == autostartOpGeneration_) {
+                autostartEnabled_ = ok ? target : !target;
+                autostartKnown_ = true;
+                if (!ok) {
+                    MessageBoxW(window_,
+                                L"无法修改开机启动设置（可能存在任务归属冲突或权限不足）。",
+                                L"WindowsMonitor", MB_OK | MB_ICONWARNING);
+                }
+            }
+            return 0;
+        }
+
         case WM_TIMER:
             if (wParam == kHardwareReadyTimerId) {
                 if (CurrentHardwareInfo() != nullptr) {
@@ -286,6 +559,10 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     RefreshFlyout();
                     UpdateBarsAndDetails();
                 }
+                return 0;
+            }
+            if (wParam == kTemperatureWatchdogTimerId) {
+                TickTemperatureWatchdog();
                 return 0;
             }
             break;
@@ -466,7 +743,7 @@ void App::ShowContextMenu() {
         AppendMenuW(menu, MF_STRING, kCommandTemperatureElevated, L"以管理员身份重启温度监控");
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | (IsAutostartEnabled() ? MF_CHECKED : MF_UNCHECKED),
+    AppendMenuW(menu, MF_STRING | (autostartEnabled_ ? MF_CHECKED : MF_UNCHECKED),
                 kCommandAutostart, L"开机启动");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCommandAbout, L"关于 WindowsMonitor");
@@ -496,11 +773,10 @@ void App::HandleMenuCommand(UINT command) {
             break;
 
         case kCommandAutostart: {
-            const bool enabled = IsAutostartEnabled();
-            if (!SetAutostartEnabled(!enabled)) {
-                MessageBoxW(window_, L"无法修改开机启动设置。", L"WindowsMonitor",
-                            MB_OK | MB_ICONWARNING);
-            }
+            const bool target = !autostartEnabled_;
+            autostartEnabled_ = target;
+            autostartKnown_ = true;
+            LaunchAutostartChange(target, ++autostartOpGeneration_);
             break;
         }
 
@@ -529,8 +805,11 @@ void App::HandleMenuCommand(UINT command) {
                 text += L"）";
             }
             text += L"\n\n低占用 Windows 托盘性能监控工具。";
-            MessageBoxW(window_, text.c_str(), L"关于 WindowsMonitor",
-                        MB_OK | MB_ICONINFORMATION);
+            text += L"\n\n是否查看内嵌的第三方开源许可与字体授权声明？";
+            if (MessageBoxW(window_, text.c_str(), L"关于 WindowsMonitor",
+                            MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                ShowLicenseDialog(window_);
+            }
             break;
         }
 
@@ -588,18 +867,90 @@ void App::UpdateBarsAndDetails() {
     }
 }
 
+void App::ResetTemperatureRetryState() {
+    temperatureRetryAttempts_ = 0;
+    temperatureStableSeconds_ = 0;
+    temperatureNextRetryTickMs_ = 0;
+}
+
+void App::EnsureTemperatureWatchdog() {
+    if (!temperatureWatchdogActive_ && window_ != nullptr) {
+        if (SetTimer(window_, kTemperatureWatchdogTimerId, 1000, nullptr) != 0) {
+            temperatureWatchdogActive_ = true;
+        }
+    }
+}
+
+void App::TickTemperatureWatchdog() {
+    if (!temperatureEnabled_ || !temperature_) {
+        if (temperatureWatchdogActive_ && window_ != nullptr) {
+            KillTimer(window_, kTemperatureWatchdogTimerId);
+        }
+        temperatureWatchdogActive_ = false;
+        return;
+    }
+
+    if (temperature_->IsRunning()) {
+        const TemperatureState state = temperature_->Latest();
+        if (state.connected) {
+            if (++temperatureStableSeconds_ >= 30) {
+                temperatureRetryAttempts_ = 0;
+            }
+        } else {
+            temperatureStableSeconds_ = 0;
+        }
+        temperatureNextRetryTickMs_ = 0;
+        return;
+    }
+
+    temperatureStableSeconds_ = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (temperatureNextRetryTickMs_ == 0) {
+        if (temperatureRetryAttempts_ >= 3) {
+            RefreshTemperatureState();
+            UpdateTray(false);
+            RefreshFlyout();
+            if (temperatureWatchdogActive_ && window_ != nullptr) {
+                KillTimer(window_, kTemperatureWatchdogTimerId);
+                temperatureWatchdogActive_ = false;
+            }
+            return;
+        }
+        temperatureNextRetryTickMs_ = now + 5000;
+        return;
+    }
+
+    if (now >= temperatureNextRetryTickMs_) {
+        temperatureNextRetryTickMs_ = 0;
+        ++temperatureRetryAttempts_;
+        temperature_->Start(temperatureLastElevate_);
+        RefreshTemperatureState();
+        UpdateTray(false);
+        RefreshFlyout();
+    }
+}
+
 void App::SetTemperatureEnabled(bool enabled) {
     temperatureEnabled_ = enabled;
     SaveTemperatureEnabled(enabled);
+    ResetTemperatureRetryState();
     if (enabled) {
         if (!temperature_) {
             temperature_ = std::make_unique<TemperatureClient>();
         }
+        temperatureLastElevate_ = false;
         if (!temperature_->IsRunning()) {
             temperature_->Start(false);
         }
-    } else if (temperature_) {
-        temperature_->Stop();
+        EnsureTemperatureWatchdog();
+    } else {
+        if (temperature_) {
+            temperature_->Stop();
+        }
+        if (temperatureWatchdogActive_ && window_ != nullptr) {
+            KillTimer(window_, kTemperatureWatchdogTimerId);
+            temperatureWatchdogActive_ = false;
+        }
     }
     RefreshTemperatureState();
     UpdateTray(true);
@@ -613,8 +964,11 @@ void App::RestartTemperature(bool elevate) {
     }
     temperatureEnabled_ = true;
     SaveTemperatureEnabled(true);
+    ResetTemperatureRetryState();
+    temperatureLastElevate_ = elevate;
     temperature_->Stop();
     temperature_->Start(elevate);
+    EnsureTemperatureWatchdog();
     RefreshTemperatureState();
     UpdateTray(true);
     RefreshFlyout();
@@ -633,6 +987,10 @@ void App::RefreshTemperatureState() {
         latest_.temperatureElevated = state.elevated;
         latest_.temperatureStatus = state.status;
         latest_.temperatures = state.readings;
+        if (temperatureRetryAttempts_ >= 3 && !temperature_->IsRunning()) {
+            latest_.temperatureStatus +=
+                L"（已停止自动重连，可手动重开温度监控）";
+        }
     } else if (temperatureEnabled_) {
         latest_.temperatureStatus = L"温度辅助进程未启动";
     }
@@ -646,7 +1004,79 @@ void App::RefreshFlyout() {
 }
 
 const HardwareInfo* App::CurrentHardwareInfo() const {
-    return hardwareInfo_ ? hardwareInfo_->TryGet() : nullptr;
+    if (hardwareInfo_) {
+        if (auto current = hardwareInfo_->TryGet()) {
+            hardwareSnapshot_ = std::move(current);
+        }
+    }
+    return hardwareSnapshot_.get();
+}
+
+void App::StartAutostartStatusQuery() {
+    if (!autostartState_) {
+        return;
+    }
+    const HWND window = window_;
+    try {
+        std::thread worker([state = autostartState_, window]() mutable {
+            try {
+                const bool enabled = IsAutostartEnabled();
+                {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    state->initialQueryEnabled = enabled;
+                    state->initialQueryDone = true;
+                }
+                if (window != nullptr && IsWindow(window)) {
+                    PostMessageW(window, kAutostartQueryDoneMessage, 0, 0);
+                }
+            } catch (...) {
+                // Leave initial query unpublished on allocation/COM failure.
+            }
+        });
+        worker.detach();
+    } catch (...) {
+        // Autostart cache stays unknown until the user opens/toggles the menu.
+    }
+}
+
+void App::LaunchAutostartChange(bool target, std::uint64_t generation) {
+    if (!autostartState_) {
+        autostartState_ = std::make_shared<AutostartCacheState>();
+    }
+    autostartState_->latestRequested.store(generation, std::memory_order_release);
+    const HWND window = window_;
+    try {
+        std::thread worker([state = autostartState_, target, generation, window]() mutable {
+            try {
+                std::lock_guard<std::mutex> serial(state->opMutex);
+                if (generation != state->latestRequested.load(std::memory_order_acquire)) {
+                    return;  // Superseded by a newer toggle before running.
+                }
+                const bool ok = SetAutostartEnabled(target);
+                if (ok) {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    state->enabled = target;
+                    state->known = true;
+                }
+                if (window != nullptr && IsWindow(window)) {
+                    PostMessageW(window, kAutostartOpDoneMessage,
+                                 static_cast<WPARAM>(generation),
+                                 static_cast<LPARAM>((ok ? 1 : 0) | (target ? 2 : 0)));
+                }
+            } catch (...) {
+                if (window != nullptr && IsWindow(window)) {
+                    PostMessageW(window, kAutostartOpDoneMessage,
+                                 static_cast<WPARAM>(generation),
+                                 static_cast<LPARAM>(target ? 2 : 0));
+                }
+            }
+        });
+        worker.detach();
+    } catch (...) {
+        autostartEnabled_ = !target;
+        MessageBoxW(window_, L"无法启动后台任务以修改开机启动设置。", L"WindowsMonitor",
+                    MB_OK | MB_ICONWARNING);
+    }
 }
 
 void App::RefreshThemeFromSystem(bool force) {

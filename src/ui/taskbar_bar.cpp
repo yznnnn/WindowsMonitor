@@ -550,6 +550,9 @@ void TaskbarBar::SyncBars(bool forceSync) {
         SetWindowLongPtrW(window, GWL_STYLE,
                           (style & ~static_cast<LONG_PTR>(WS_POPUP)) |
                               static_cast<LONG_PTR>(WS_CHILD | WS_CLIPSIBLINGS));
+        SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED |
+                         SWP_NOACTIVATE);
         if (GetParent(window) != host) {
             DestroyWindow(window);
             continue;

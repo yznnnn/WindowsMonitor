@@ -20,7 +20,8 @@ endfunction()
 
 # Keep the documented dependency direction mechanical. App is the composition
 # root and may depend on every layer; the lower layers may only point downward.
-check_forbidden_includes(core "platform/|ui/|app/")
+check_forbidden_includes(core "platform/|ui/|app/|vnt/")
+check_forbidden_includes(vnt "platform/|ui/|app/")
 check_forbidden_includes(platform "ui/|app/")
 check_forbidden_includes(ui "app/|platform/settings[.]h")
 

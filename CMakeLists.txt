@@ -39,6 +39,19 @@ enable_language(RC)
 include(cmake/CompilerOptions.cmake)
 include(cmake/VersionResources.cmake)
 
+# vnt2_web.exe (vnt v2.0.13, Apache-2.0) is embedded as RCDATA resource 401 so
+# the single-file release carries its own VNT service.
+set(WM_VNT_PAYLOAD "${PROJECT_SOURCE_DIR}/third_party/vnt/vnt2_web.exe")
+if(NOT EXISTS "${WM_VNT_PAYLOAD}")
+  message(FATAL_ERROR "Embedded VNT payload not found: ${WM_VNT_PAYLOAD}")
+endif()
+file(TO_CMAKE_PATH "${WM_VNT_PAYLOAD}" WM_VNT_PAYLOAD)
+configure_file("${PROJECT_SOURCE_DIR}/cmake/vnt_payload.rc.in"
+               "${WM_GENERATED_DIR}/vnt_payload.rc" @ONLY)
+set(WM_VNT_RESOURCE "${WM_GENERATED_DIR}/vnt_payload.rc")
+set_property(SOURCE "${WM_VNT_RESOURCE}" APPEND PROPERTY
+             OBJECT_DEPENDS "${PROJECT_SOURCE_DIR}/third_party/vnt/vnt2_web.exe")
+
 # Compile definitions and include roots shared by all first-party targets.
 # Linking this interface target also documents the dependency direction;
 # wm_model never links wm_platform/wm_ui or any OS collector libraries.
@@ -59,10 +72,12 @@ target_compile_definitions(wm_project_options INTERFACE
 
 # Layered source tree:
 #   src/core/      sampling, metrics, history, hardware data, temperature IPC
+#   src/vnt/       embedded vnt2_web service, HTTP API adapter and controller
 #   src/platform/  registry settings, autostart and Win32 helpers
 #   src/ui/        panels, taskbar bar, painting, fonts and themes
 #   src/app/       process entry point and application lifecycle
 add_subdirectory(src/core)
+add_subdirectory(src/vnt)
 add_subdirectory(src/platform)
 add_subdirectory(src/ui)
 add_subdirectory(src/app)

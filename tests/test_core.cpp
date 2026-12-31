@@ -26,6 +26,7 @@
 #ifndef WM_TEST_MODEL_ONLY
 #include "core/network_control.h"
 #include "ui/ui_actions.h"
+#include "vnt/vnt_api.h"
 #endif
 
 #include <atomic>
@@ -1478,6 +1479,89 @@ void TestVntSnapshotMerge() {
            "only Starting/Online/Offline count as active phases");
 }
 
+#ifndef WM_TEST_MODEL_ONLY
+void TestVntApiParsing() {
+    // Captured from a real vnt2_web v2.0.13 /api/info response (no-mode smoke run).
+    const std::string envelope =
+        "{\"code\":0,\"msg\":\"success\",\"data\":{\"name\":\"wm-smoke\",\"version\":\"2.0.13\","
+        "\"ip\":\"10.26.0.2\",\"prefix_len\":24,\"gateway\":\"10.26.0.1\","
+        "\"device_id\":\"47e19668-cda9-4fb4-a1d3-ca7fc0586b88\",\"status\":\"running\","
+        "\"current_config_name\":\"\u5192\u70df\u6d4b\u8bd5\","
+        "\"current_config_file\":\"vnt-a.toml\",\"online_client_num\":3,"
+        "\"offline_client_num\":1,\"direct_client_num\":2,"
+        "\"server_info\":[{\"server\":\"tcp://vnt2.rustvnt.com:29872\",\"connected\":false,"
+        "\"server_rtt\":99},{\"server\":\"tcp://backup:29872\",\"connected\":true,"
+        "\"server_rtt\":18}],\"nat_type\":\"FullCone\",\"network_code\":\"889237417977\","
+        "\"mtu\":1380,\"encrypt\":true,\"config_changed\":true}}";
+    const wm::vnt::VntApiResult parsed = wm::vnt::ParseVntEnvelope(envelope);
+    Expect(parsed.ok && parsed.code == 0, "successful envelope should be accepted");
+    wm::vnt::VntInfo info;
+    Expect(wm::vnt::ParseVntInfo(parsed.data, info), "info fixture should parse");
+    Expect(info.name == L"wm-smoke" && info.ip == L"10.26.0.2" && info.prefixLen == 24,
+           "info should expose name/ip/prefix");
+    Expect(info.onlineClients == 3 && info.offlineClients == 1 && info.directClients == 2,
+           "info should expose client counts");
+    Expect(info.serverConnected && info.rttMs == 18,
+           "info should use the connected server's RTT (ignoring offline servers)");
+    Expect(info.currentConfigName == L"\u5192\u70df\u6d4b\u8bd5" &&
+               info.currentConfigFile == L"vnt-a.toml",
+           "info should decode UTF-8 config names");
+    Expect(info.encrypted && info.configChanged, "info should expose encrypt/config_changed");
+    Expect(info.natType == L"FullCone" && info.networkCode == L"889237417977",
+           "info should expose NAT type and network code");
+
+    const wm::vnt::VntApiResult businessError =
+        wm::vnt::ParseVntEnvelope("{\"code\":-1,\"msg\":\"Invalid file name\",\"data\":null}");
+    Expect(!businessError.ok && businessError.code == -1 &&
+               businessError.message == L"Invalid file name",
+           "business errors arrive as HTTP 200 envelopes with code -1");
+
+    const wm::vnt::VntApiResult prettyDenied =
+        wm::vnt::ParseVntEnvelope("{\n  \"code\": -1,\n  \"msg\": \"\u8bbf\u95ee\u4ee4\u724c\u65e0\u6548\",\n"
+                                  "  \"data\": null\n}");
+    Expect(!prettyDenied.ok && prettyDenied.message == L"\u8bbf\u95ee\u4ee4\u724c\u65e0\u6548",
+           "pretty-printed 401 envelopes should parse");
+
+    const wm::vnt::VntApiResult garbage = wm::vnt::ParseVntEnvelope("<html>bad gateway</html>");
+    Expect(!garbage.ok, "non-JSON bodies should be reported as failures");
+
+    std::vector<wm::vnt::VntInstanceSummary> instances;
+    const wm::vnt::VntApiResult instanceEnvelope = wm::vnt::ParseVntEnvelope(
+        "{\"code\":0,\"msg\":\"success\",\"data\":[{\"file_name\":\"vnt-a.toml\","
+        "\"config_name\":\"\u7ec4\u7f51\u7532\",\"status\":\"running\"},"
+        "{\"file_name\":\"vnt-b.toml\",\"config_name\":\"B\",\"status\":\"stopped\"}]}");
+    Expect(instanceEnvelope.ok &&
+               wm::vnt::ParseVntInstanceList(instanceEnvelope.data, instances) &&
+               instances.size() == 2 && instances[0].fileName == L"vnt-a.toml" &&
+               instances[0].configName == L"\u7ec4\u7f51\u7532" &&
+               instances[0].status == L"running",
+           "instance summaries should parse");
+
+    std::vector<wm::vnt::VntConfigSummary> configs;
+    const wm::vnt::VntApiResult configEnvelope = wm::vnt::ParseVntEnvelope(
+        "{\"code\":0,\"msg\":\"success\",\"data\":[{\"file_name\":\"vnt-a.toml\","
+        "\"config_name\":\"\u7ec4\u7f51\u7532\"}]}");
+    Expect(configEnvelope.ok && wm::vnt::ParseVntConfigList(configEnvelope.data, configs) &&
+               configs.size() == 1 && configs[0].configName == L"\u7ec4\u7f51\u7532",
+           "config summaries should parse");
+
+    std::vector<wm::vnt::VntLogLine> logs;
+    const wm::vnt::VntApiResult logEnvelope = wm::vnt::ParseVntEnvelope(
+        "{\"code\":0,\"msg\":\"success\",\"data\":[{\"level\":\"error\",\"message\":\""
+        "\u542f\u52a8\u5931\u8d25\",\"time\":\"14:14:53\"}]}");
+    Expect(logEnvelope.ok && wm::vnt::ParseVntLogList(logEnvelope.data, logs) &&
+               logs.size() == 1 && logs[0].level == L"error" &&
+               logs[0].message == L"\u542f\u52a8\u5931\u8d25" && logs[0].time == L"14:14:53",
+           "log lines should parse");
+
+    wm::vnt::VntInfo emptyInfo;
+    Expect(!wm::vnt::ParseVntInfo(wm::JsonValue::MakeArray({}), emptyInfo),
+           "non-object info payloads should be rejected");
+    Expect(!wm::vnt::ParseVntConfigList(wm::JsonValue::MakeBool(true), configs),
+           "non-array config payloads should be rejected");
+}
+#endif
+
 int main() {
     TestCpuUsage();
     TestMemoryUsage();
@@ -1506,6 +1590,9 @@ int main() {
     TestSecureStorageAcl();
     TestDetailsAndLightNetworkSampling();
     TestSamplerPauseAndResumeSleep();
+#endif
+#ifndef WM_TEST_MODEL_ONLY
+    TestVntApiParsing();
 #endif
     TestSettingsValidation();
     TestTrayTooltip();

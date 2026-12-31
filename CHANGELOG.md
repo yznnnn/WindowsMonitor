@@ -2,7 +2,14 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.6.0] - 2026-12-31
+
+### 新增
+
+- 集成 VNT 组网（vnt v2.0.13）：内嵌 `vnt2_web.exe`（RCDATA 401，SHA-256 校验解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\vnt-<sha>`，仅管理员可写 ACL）作为本地服务子进程，绑定 `127.0.0.1` 临时端口与每次启动随机 Bearer 令牌，随主程序退出（Job `KILL_ON_JOB_CLOSE`），无活动连接且组网页关闭满 5 分钟后空闲回收。
+- 主面板网络卡下新增“组网”卡片（每档案一行，最多 3 行 + 查看全部）与“组网”详情页：多个配置档案的新建/编辑/删除、连接/停止/重启、每档案“启动时自动连接”，展示在线/离线/连接中/错误/已停止、虚拟 IP、在线节点、服务端 RTT、端到端加密与“配置已修改，重启后生效”；编辑浮层含显示名称、服务端、组网编号、组网口令（掩码）、设备名称、固定虚拟 IP、MTU、设备模式（虚拟网卡/无网卡）与自动连接开关。
+- 新增 `wm_vnt` 静态库（vnt2_web 载荷/进程与 stdout 捕获、WinHTTP+JSON API 客户端、后台控制线程与快照）与模型层 `core/json.*`、`core/vnt_types.h`、`core/vnt_profile.*`、`core/vnt_state.*`；`profiles.json` 存于 `%LOCALAPPDATA%\WindowsMonitor\vnt\`（仅管理员可写）。`--prepare-vnt` 供发布脚本校验内嵌载荷，发布脚本/许可归档与内嵌许可声明加入 vnt Apache-2.0 许可。新增模型层 JSON/档案/状态单测、`wm_tests` 的 vnt2_web 响应 fixture 解析测试，以及 `vnt` 分层依赖检查。
+- 冒烟验证（真实 vnt2_web v2.0.13，`no` 模式连接公共服务器）：启动就绪约 150 ms、启动/停止/重启/配置修改 `config_changed`/重复启动/同组网冲突 stdout 原因/TUN 非提权失败日志/空闲资源（工作集约 19.5 MB、私有约 6.2 MB）与强制结束端口释放均已验证并写入 [docs/design.md](docs/design.md)。
 
 ## [0.5.3] - 2026-12-31
 

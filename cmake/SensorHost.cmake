@@ -67,10 +67,6 @@ function(wm_enable_embedded_sensorhost)
     add_custom_command(
       OUTPUT "${WM_SENSORHOST_EXE}"
       COMMAND "${WM_SENSORHOST_CSC}" "@SensorHost.rsp"
-      # OBJECT_DEPENDS is not honoured for the generated .rc by all
-      # generators, so touching it here guarantees the embedded payload
-      # resource is recompiled whenever SensorHost.exe is rebuilt.
-      COMMAND "${CMAKE_COMMAND}" -E touch "${WM_PAYLOAD_RESOURCE}"
       WORKING_DIRECTORY "${WM_SENSORHOST_BUILD_DIR}"
       DEPENDS
         "${PROJECT_SOURCE_DIR}/src/sensorhost/SensorHost.cs"
@@ -98,10 +94,18 @@ function(wm_enable_embedded_sensorhost)
              "${_wm_payload_resource_id} RCDATA \"${_wm_runtime_file_cmake}\"\n")
       math(EXPR _wm_payload_resource_id "${_wm_payload_resource_id}+1")
     endforeach()
+    # Re-run configure when the helper sources change so the resource script
+    # below gets a fresh timestamp in the same build invocation. Without this
+    # (and because configure_file keeps the old mtime when the generated text
+    # is unchanged, while OBJECT_DEPENDS is not honoured for generated sources
+    # by every generator) a rebuilt SensorHost.exe left stale payload bytes
+    # embedded in incremental builds.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${PROJECT_SOURCE_DIR}/src/sensorhost/SensorHost.cs"
+      ${WM_LHM_SOURCE_PATHS})
     configure_file("${PROJECT_SOURCE_DIR}/cmake/temperature_payload.rc.in"
                    "${WM_PAYLOAD_RESOURCE}" @ONLY)
-    set_property(SOURCE "${WM_PAYLOAD_RESOURCE}" APPEND PROPERTY
-                 OBJECT_DEPENDS ${WM_SENSORHOST_RUNTIME_FILES})
+    file(TOUCH "${WM_PAYLOAD_RESOURCE}")
     target_sources(WindowsMonitor PRIVATE "${WM_PAYLOAD_RESOURCE}")
     if(TARGET wm_temp_probe)
       target_sources(wm_temp_probe PRIVATE "${WM_PAYLOAD_RESOURCE}")

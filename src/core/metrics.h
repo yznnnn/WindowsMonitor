@@ -59,14 +59,8 @@ struct GpuAdapterSample {
     std::uint64_t dedicatedUsageBytes = 0;
     std::uint64_t sharedUsageBytes = 0;
     std::uint64_t dedicatedVideoMemoryBytes = 0;
-    // Optional per-GPU detail, collected on demand with the rest of the
-    // expensive GPU metrics. Nothing here is required for the main gauges.
+    // Populated once during adapter enumeration (never polled per sample).
     std::wstring pciBusId;
-    bool hasClockInfo = false;
-    unsigned graphicsClockMhz = 0;
-    unsigned memoryClockMhz = 0;
-    bool hasPowerInfo = false;
-    unsigned powerMilliwatts = 0;
     // Reference limit for the GPU core temperature. Populated from NVML's
     // slowdown threshold for NVIDIA adapters; zero means no trustworthy limit
     // is available (the UI then keeps the reading neutral rather than

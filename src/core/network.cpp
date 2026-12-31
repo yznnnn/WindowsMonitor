@@ -82,17 +82,19 @@ NetworkCollector::NetworkCollector() {
     }
 }
 
-NetworkSample NetworkCollector::Sample(bool active) {
+NetworkSample NetworkCollector::Sample(bool active, bool fullMetadata) {
     NetworkSample sample;
     if (!active) {
         baselines_.clear();
+        metadataCache_.clear();
         return sample;
     }
 
     sample.sampled = true;
 
-    constexpr ULONG kAddressFlags =
-        GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    const ULONG kAddressFlags =
+        GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER |
+        (fullMetadata ? 0UL : static_cast<ULONG>(GAA_FLAG_SKIP_UNICAST));
     PIP_ADAPTER_ADDRESSES adapters = nullptr;
     ULONG requiredSize = 16384;
     bool haveAdapters = false;
@@ -136,6 +138,10 @@ NetworkSample NetworkCollector::Sample(bool active) {
     }
     std::unordered_map<std::uint64_t, Baseline> nextBaselines;
     nextBaselines.reserve(baselines_.size() + 8);
+    std::unordered_map<std::uint64_t, Metadata> nextMetadata;
+    if (fullMetadata) {
+        nextMetadata.reserve(metadataCache_.size() + 8);
+    }
 
     sample.interfaces.reserve(rows.size());
     for (PIP_ADAPTER_ADDRESSES adapter = adapters; adapter != nullptr; adapter = adapter->Next) {
@@ -163,14 +169,29 @@ NetworkSample NetworkCollector::Sample(bool active) {
         if (nic.name.empty()) {
             continue;
         }
-        CollectUnicastAddresses(adapter, nic);
+
+        if (fullMetadata) {
+            CollectUnicastAddresses(adapter, nic);
+            const InterfaceMetricSet metrics = ReadInterfaceMetrics(nic.luid);
+            nic.ipv4Metric = metrics.ipv4;
+            nic.ipv6Metric = metrics.ipv6;
+            nextMetadata[nic.luid] =
+                Metadata{nic.ipv4Addresses, nic.ipv6Addresses, nic.ipv4Metric, nic.ipv6Metric};
+        } else {
+            // Lightweight taskbar path: reuse cached address/metric metadata
+            // and only compute LUID, link status, hardware flag and octet deltas.
+            const auto cached = metadataCache_.find(nic.luid);
+            if (cached != metadataCache_.end()) {
+                nic.ipv4Addresses = cached->second.ipv4Addresses;
+                nic.ipv6Addresses = cached->second.ipv6Addresses;
+                nic.ipv4Metric = cached->second.ipv4Metric;
+                nic.ipv6Metric = cached->second.ipv6Metric;
+            }
+        }
 
         nic.connected = row.OperStatus == IfOperStatusUp &&
                         row.MediaConnectState == MediaConnectStateConnected;
         nic.hardware = row.InterfaceAndOperStatusFlags.HardwareInterface != 0;
-        const InterfaceMetricSet metrics = ReadInterfaceMetrics(nic.luid);
-        nic.ipv4Metric = metrics.ipv4;
-        nic.ipv6Metric = metrics.ipv6;
         if (nic.connected && qpcOk) {
             const auto previous = baselines_.find(nic.luid);
             if (previous != baselines_.end() && qpc > previous->second.qpc) {
@@ -194,6 +215,9 @@ NetworkSample NetworkCollector::Sample(bool active) {
 
     if (qpcOk) {
         baselines_.swap(nextBaselines);
+    }
+    if (fullMetadata) {
+        metadataCache_.swap(nextMetadata);
     }
 
     std::sort(sample.interfaces.begin(), sample.interfaces.end(),

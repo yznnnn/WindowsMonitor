@@ -29,7 +29,11 @@ public:
     void SetUserPaused(bool paused);
     void SetSessionSuspended(bool suspended);
     void SetDetailsActive(bool active);
+    void SetPerCoreActive(bool active);
     void SetNetworkActive(bool active);
+    void SetNetworkMetadataActive(bool active);
+    // Drops cached interface metric/address metadata on the sampler thread.
+    void InvalidateNetworkCache();
     // Wait between samples. The change is applied immediately by restarting
     // the waitable timer; the timestamped history still measures real elapsed
     // time rather than counting samples.
@@ -63,7 +67,10 @@ private:
     std::atomic_bool userPaused_{false};
     std::atomic_bool sessionSuspended_{false};
     std::atomic_bool detailsActive_{false};
+    std::atomic_bool perCoreActive_{false};
     std::atomic_bool networkActive_{false};
+    std::atomic_bool networkMetadataActive_{false};
+    std::atomic_bool networkCacheDirty_{false};
     std::atomic<int> intervalMs_{1000};
     DetailsCollector details_;
     NetworkCollector network_;

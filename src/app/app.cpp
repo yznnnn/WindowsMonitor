@@ -578,7 +578,9 @@ void App::UpdateBarsAndDetails() {
         const SamplingPlan plan =
             BuildSamplingPlan(flyoutVisible, taskbarVisible, uiSettings_.taskbarMode);
         sampler_->SetDetailsActive(plan.detailsActive);
+        sampler_->SetPerCoreActive(plan.perCoreActive);
         sampler_->SetNetworkActive(plan.networkActive);
+        sampler_->SetNetworkMetadataActive(plan.networkMetadataActive);
     }
 }
 
@@ -705,6 +707,9 @@ LRESULT App::HandleNetworkMetricRequest(const ui::NetworkMetricRequest& request)
         ChangeInterfaceMetric(request.luid, request.metric);
     if (!result.ok) {
         return static_cast<LRESULT>(result.error);
+    }
+    if (sampler_) {
+        sampler_->InvalidateNetworkCache();
     }
     for (NetworkInterfaceSample& network : latest_.networks) {
         if (network.luid == request.luid) {

@@ -8,8 +8,8 @@ SamplingPlan BuildSamplingPlan(bool flyoutVisible, bool taskbarBarVisible,
         taskbarBarVisible && taskbarMode != TaskbarMode::NetworkOnly;
     const bool taskbarNeedsNetwork =
         taskbarBarVisible && taskbarMode != TaskbarMode::HardwareOnly;
-    return SamplingPlan{flyoutVisible || taskbarNeedsDetails,
-                        flyoutVisible || taskbarNeedsNetwork};
+    return SamplingPlan{flyoutVisible || taskbarNeedsDetails, flyoutVisible,
+                        flyoutVisible || taskbarNeedsNetwork, flyoutVisible};
 }
 
 }  // namespace wm

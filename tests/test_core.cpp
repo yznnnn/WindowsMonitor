@@ -3,6 +3,7 @@
 #include "core/hardware_types.h"
 #ifndef WM_TEST_MODEL_ONLY
 #include "core/details.h"
+#include "core/network.h"
 #include "core/hardware_info.h"
 #include "core/temperature_payload.h"
 #include "core/secure_storage.h"
@@ -24,6 +25,7 @@
 #endif
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -353,33 +355,39 @@ void TestNetworkDisplayPolicies() {
 void TestSamplingPlan() {
     const wm::SamplingPlan hidden =
         wm::BuildSamplingPlan(false, false, wm::TaskbarMode::AllMetrics);
-    Expect(!hidden.detailsActive && !hidden.networkActive,
-           "hidden UI should disable both expensive collectors");
+    Expect(!hidden.detailsActive && !hidden.perCoreActive && !hidden.networkActive &&
+               !hidden.networkMetadataActive,
+           "hidden UI should disable all expensive collectors");
 
     const wm::SamplingPlan all =
         wm::BuildSamplingPlan(false, true, wm::TaskbarMode::AllMetrics);
-    Expect(all.detailsActive && all.networkActive,
-           "the all-metrics taskbar should need GPU details and network rates");
+    Expect(all.detailsActive && !all.perCoreActive && all.networkActive &&
+               !all.networkMetadataActive,
+           "taskbar AllMetrics should sample GPU and network rates without per-core or metadata");
 
     const wm::SamplingPlan networkOnly =
         wm::BuildSamplingPlan(false, true, wm::TaskbarMode::NetworkOnly);
-    Expect(!networkOnly.detailsActive && networkOnly.networkActive,
-           "network-only taskbar should avoid GPU detail sampling");
+    Expect(!networkOnly.detailsActive && !networkOnly.perCoreActive &&
+               networkOnly.networkActive && !networkOnly.networkMetadataActive,
+           "network-only taskbar should avoid GPU and per-core sampling");
 
     const wm::SamplingPlan hardwareOnly =
         wm::BuildSamplingPlan(false, true, wm::TaskbarMode::HardwareOnly);
-    Expect(hardwareOnly.detailsActive && !hardwareOnly.networkActive,
-           "hardware-only taskbar should avoid network sampling");
+    Expect(hardwareOnly.detailsActive && !hardwareOnly.perCoreActive &&
+               !hardwareOnly.networkActive && !hardwareOnly.networkMetadataActive,
+           "hardware-only taskbar should avoid network and per-core sampling");
 
     const wm::SamplingPlan flyout =
         wm::BuildSamplingPlan(true, false, wm::TaskbarMode::HardwareOnly);
-    Expect(flyout.detailsActive && flyout.networkActive,
-           "a visible flyout should always enable both collectors");
+    Expect(flyout.detailsActive && flyout.perCoreActive && flyout.networkActive &&
+               flyout.networkMetadataActive,
+           "a visible flyout should enable all detail collectors");
 
     const wm::SamplingPlan flyoutNetworkOnly =
         wm::BuildSamplingPlan(true, true, wm::TaskbarMode::NetworkOnly);
-    Expect(flyoutNetworkOnly.detailsActive && flyoutNetworkOnly.networkActive,
-           "a visible flyout should enable details even in network-only taskbar mode");
+    Expect(flyoutNetworkOnly.detailsActive && flyoutNetworkOnly.perCoreActive &&
+               flyoutNetworkOnly.networkActive && flyoutNetworkOnly.networkMetadataActive,
+           "a visible flyout should enable full details even in network-only taskbar mode");
 }
 
 void TestSettingsValidation() {
@@ -903,6 +911,44 @@ void ResetTreeDaclForCleanup(const std::filesystem::path& root) {
     wm::secure::GrantCurrentUserDirectoryRepairRights(root.wstring());
 }
 
+void TestDetailsAndLightNetworkSampling() {
+    wm::DetailsCollector details;
+    details.Sample(true, false);  // establish baselines
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const wm::DetailsSample taskbarOnly = details.Sample(true, false);
+    Expect(taskbarOnly.cores.empty(),
+           "perCoreActive=false must not collect per-core counters");
+    Expect(details.Sample(true, false).cores.empty(),
+           "perCoreActive=false keeps per-core results empty");
+    Expect(GetModuleHandleW(L"nvml.dll") == nullptr,
+           "nvml.dll must not remain loaded after adapter sampling");
+
+    details.Sample(true, true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const wm::DetailsSample withCores = details.Sample(true, true);
+    Expect(!withCores.cores.empty(),
+           "perCoreActive=true should populate per-core CPU values");
+    details.Sample(false, false);
+
+    wm::NetworkCollector network;
+    const wm::NetworkSample full = network.Sample(true, true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const wm::NetworkSample light = network.Sample(true, false);
+    Expect(light.sampled && light.interfaces.size() == full.interfaces.size(),
+           "light network sampling should return the same adapters and valid sample flag");
+    for (const wm::NetworkInterfaceSample& nic : light.interfaces) {
+        for (const wm::NetworkInterfaceSample& fullNic : full.interfaces) {
+            if (nic.luid == fullNic.luid) {
+                Expect(nic.ipv4Metric.value == fullNic.ipv4Metric.value &&
+                           nic.ipv4Metric.valid == fullNic.ipv4Metric.valid &&
+                           nic.ipv4Addresses == fullNic.ipv4Addresses,
+                       "light network sampling should reuse cached interface metrics and IPs");
+            }
+        }
+    }
+    network.Sample(false, false);
+}
+
 void TestSecureStorageAcl() {
     std::error_code ec;
     const std::filesystem::path root =
@@ -1202,6 +1248,7 @@ int main() {
     TestSamplingPlan();
 #ifndef WM_TEST_MODEL_ONLY
     TestSecureStorageAcl();
+    TestDetailsAndLightNetworkSampling();
 #endif
     TestSettingsValidation();
     TestTrayTooltip();

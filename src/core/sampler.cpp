@@ -84,9 +84,30 @@ void Sampler::SetDetailsActive(bool active) {
     }
 }
 
+void Sampler::SetPerCoreActive(bool active) {
+    const bool previous = perCoreActive_.exchange(active, std::memory_order_acq_rel);
+    if (previous != active && wakeEvent_ != nullptr) {
+        SetEvent(wakeEvent_);
+    }
+}
+
 void Sampler::SetNetworkActive(bool active) {
     const bool previous = networkActive_.exchange(active, std::memory_order_acq_rel);
     if (previous != active && wakeEvent_ != nullptr) {
+        SetEvent(wakeEvent_);
+    }
+}
+
+void Sampler::SetNetworkMetadataActive(bool active) {
+    const bool previous = networkMetadataActive_.exchange(active, std::memory_order_acq_rel);
+    if (previous != active && wakeEvent_ != nullptr) {
+        SetEvent(wakeEvent_);
+    }
+}
+
+void Sampler::InvalidateNetworkCache() {
+    networkCacheDirty_.store(true, std::memory_order_release);
+    if (wakeEvent_ != nullptr) {
         SetEvent(wakeEvent_);
     }
 }
@@ -293,9 +314,12 @@ Snapshot Sampler::TakeSample(State& state, bool resetBaselines) {
     const bool detailsActive = detailsActive_.load(std::memory_order_acquire);
     snapshot.detailsActive = detailsActive;
     if (detailsActive) {
-        DetailsSample details = details_.Sample(true);
+        const bool perCore = perCoreActive_.load(std::memory_order_acquire);
+        DetailsSample details = details_.Sample(true, perCore);
         if (details.sampled) {
-            snapshot.cores = std::move(details.cores);
+            if (perCore) {
+                snapshot.cores = std::move(details.cores);
+            }
             snapshot.gpus = std::move(details.gpus);
             state.detailsSampled = true;
         }
@@ -307,7 +331,11 @@ Snapshot Sampler::TakeSample(State& state, bool resetBaselines) {
     }
 
     if (networkActive_.load(std::memory_order_acquire)) {
-        NetworkSample network = network_.Sample(true);
+        if (networkCacheDirty_.exchange(false, std::memory_order_acq_rel)) {
+            network_.InvalidateMetadataCache();
+        }
+        NetworkSample network =
+            network_.Sample(true, networkMetadataActive_.load(std::memory_order_acquire));
         snapshot.networks = std::move(network.interfaces);
         snapshot.networkSampled = network.sampled;
     } else {

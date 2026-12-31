@@ -24,7 +24,10 @@ public:
     NetworkCollector(const NetworkCollector&) = delete;
     NetworkCollector& operator=(const NetworkCollector&) = delete;
 
-    NetworkSample Sample(bool active);
+    // fullMetadata=false (taskbar-only sampling) skips GetIpInterfaceEntry and
+    // address string construction and reuses the last full metadata snapshot.
+    NetworkSample Sample(bool active, bool fullMetadata = true);
+    void InvalidateMetadataCache() { metadataCache_.clear(); }
 
 private:
     struct Baseline {
@@ -33,8 +36,16 @@ private:
         std::uint64_t qpc = 0;
     };
 
+    struct Metadata {
+        std::vector<std::wstring> ipv4Addresses;
+        std::vector<std::wstring> ipv6Addresses;
+        InterfaceMetric ipv4Metric;
+        InterfaceMetric ipv6Metric;
+    };
+
     std::vector<unsigned char> addressBuffer_;
     std::unordered_map<std::uint64_t, Baseline> baselines_;
+    std::unordered_map<std::uint64_t, Metadata> metadataCache_;
     double qpcFrequency_ = 1.0;
 };
 

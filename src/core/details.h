@@ -35,9 +35,9 @@ std::wstring NvidiaShortDriverVersion(const std::wstring& windowsDriverVersion);
 // Formats NVML's encoded CUDA driver version (12060) as "12.6".
 std::wstring FormatCudaDriverVersion(int cudaDriverVersion);
 
-// Collects the more expensive, on-demand metrics: per-core CPU and GPU.
-// It owns a PDH query that is opened only while a surface that needs GPU
-// details (the flyout or the taskbar bar in a GPU mode) is visible.
+// Collects the more expensive, on-demand metrics: GPU details and optional
+// per-core CPU usage. It owns a PDH query that is opened only while a surface
+// that needs GPU details (the flyout or a GPU-capable taskbar mode) is visible.
 class DetailsCollector {
 public:
     DetailsCollector() = default;
@@ -47,11 +47,12 @@ public:
     DetailsCollector& operator=(const DetailsCollector&) = delete;
 
     // The first call after activation establishes PDH baselines and returns
-    // sampled=false. The next call returns the first usable values.
-    DetailsSample Sample(bool active);
+    // sampled=false. The next call returns the first usable values. Per-core CPU
+    // counters are only attached to the PDH query when perCoreActive is true.
+    DetailsSample Sample(bool active, bool perCoreActive = true);
 
 private:
-    bool Open();
+    bool Open(bool perCoreActive);
     void Close();
     void EnumerateAdapters();
     std::vector<double> ReadCoreSamples();

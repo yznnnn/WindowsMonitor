@@ -2,12 +2,15 @@ add_library(wm_model STATIC
   format.cpp
   history.cpp
   interface_metric.cpp
+  json.cpp
   metrics.cpp
   sampling_policy.cpp
   settings_update.cpp
   thermal.cpp
   tray_tooltip.cpp
   view_model.cpp
+  vnt_profile.cpp
+  vnt_state.cpp
 )
 target_link_libraries(wm_model PUBLIC wm_project_options)
 

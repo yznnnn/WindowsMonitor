@@ -20,6 +20,9 @@
 #include "core/app_settings.h"
 #include "core/view_model.h"
 #include "core/format.h"
+#include "core/json.h"
+#include "core/vnt_profile.h"
+#include "core/vnt_state.h"
 #ifndef WM_TEST_MODEL_ONLY
 #include "core/network_control.h"
 #include "ui/ui_actions.h"
@@ -1296,6 +1299,185 @@ void TestTaskbarGpuDefaultAndSettingsDefaults() {
 
 }  // namespace
 
+void TestVntJson() {
+    wm::JsonValue root;
+    const std::string envelope =
+        "{\"code\":0,\"msg\":\"success\",\"data\":{\"ip\":\"10.26.0.2\",\"rtt\":12,\"ok\":true,"
+        "\"list\":[1,2.5,-3,\"\\u7ec4\\u7f51\"],\"esc\":\"a\\\"b\\\\c\\n\"}}";
+    Expect(wm::ParseJson(envelope, root), "valid JSON envelope should parse");
+    Expect(root.IsObject(), "JSON root should be an object");
+    Expect(root.GetInt(L"code", -1) == 0, "JSON code should be 0");
+    Expect(root.GetString(L"msg") == L"success", "JSON msg should decode");
+    const wm::JsonValue* data = root.Find(L"data");
+    Expect(data != nullptr && data->IsObject(), "JSON data should be an object");
+    if (data != nullptr) {
+        Expect(data->GetString(L"ip") == L"10.26.0.2", "JSON ip string should decode");
+        Expect(data->GetInt(L"rtt") == 12, "JSON integer should decode");
+        Expect(data->GetBool(L"ok", false), "JSON boolean should decode");
+        const wm::JsonValue* list = data->Find(L"list");
+        Expect(list != nullptr && list->IsArray() && list->Items().size() == 4,
+               "JSON array should have four items");
+        if (list != nullptr && list->Items().size() == 4) {
+            Expect(list->Items()[2].AsInt() == -3, "negative JSON number should decode");
+            Expect(list->Items()[3].AsString() == L"\u7ec4\u7f51",
+                   "JSON \\u escapes should decode to the expected characters");
+        }
+        Expect(data->GetString(L"esc") == L"a\"b\\c\n", "JSON escapes should decode");
+        Expect(data->GetString(L"missing", L"fallback") == L"fallback",
+               "missing JSON key should return fallback");
+    }
+
+    wm::JsonValue malformed;
+    Expect(!wm::ParseJson("{\"a\":1} trailing", malformed), "trailing JSON garbage should fail");
+    Expect(!wm::ParseJson("{\"a\":}", malformed), "incomplete JSON value should fail");
+    Expect(!wm::ParseJson("", malformed), "empty JSON should fail");
+
+    const std::string encoded = wm::JsonToUtf8(
+        wm::JsonValue::MakeString(L"\u7ec4\u7f51 \"x\"\\"));
+    wm::JsonValue decoded;
+    Expect(wm::ParseJson(encoded, decoded), "serialized JSON string should parse");
+    Expect(decoded.AsString() == L"\u7ec4\u7f51 \"x\"\\",
+           "UTF-8 JSON string should decode to the same text");
+    Expect(wm::Utf8ToWide(wm::WideToUtf8(L"\u7ec4\u7f51\u6d4b\u8bd5")) == L"\u7ec4\u7f51\u6d4b\u8bd5",
+           "UTF-8 conversion should round-trip CJK text");
+
+    const std::string serialized = wm::JsonToUtf8(root, false);
+    wm::JsonValue reparsed;
+    Expect(wm::ParseJson(serialized, reparsed), "serialized JSON should parse again");
+    Expect(reparsed.GetInt(L"code", -1) == 0, "serialized JSON should preserve numbers");
+}
+
+void TestVntProfile() {
+    wm::VntProfile profile;
+    profile.id = L"vnt-001.toml";
+    profile.name = L"\u529e\u516c\u5ba4";
+    profile.servers = {L"tcp://vnt2.rustvnt.com:29872"};
+    profile.networkCode = L"930518274601";
+    profile.password = L"pa\"ss\\1";
+    profile.deviceName = L"desktop-a";
+    profile.ip = L"10.10.0.2/24";
+    profile.mtu = L"1380";
+    profile.mode = wm::VntDeviceMode::Tun;
+    profile.autoConnect = true;
+
+    const wm::VntProfileValidation valid = wm::ValidateVntProfile(profile);
+    Expect(valid.ok, "a complete VNT profile should validate");
+
+    const std::string toml = wm::SerializeVntProfileToml(profile);
+    const std::wstring tomlWide = wm::Utf8ToWide(toml);
+    Expect(tomlWide.find(L"config_name = \"\u529e\u516c\u5ba4\"") != std::wstring::npos,
+           "TOML should contain the display name");
+    Expect(tomlWide.find(L"network_code = \"930518274601\"") != std::wstring::npos,
+           "TOML should contain the network code");
+    Expect(tomlWide.find(L"server = [\"tcp://vnt2.rustvnt.com:29872\"]") != std::wstring::npos,
+           "TOML should contain the server array");
+    Expect(tomlWide.find(L"device_mode = \"tun\"") != std::wstring::npos,
+           "TOML should contain the device mode");
+    Expect(tomlWide.find(L"password = \"pa\\\"ss\\\\1\"") != std::wstring::npos,
+           "TOML should escape quotes and backslashes");
+    Expect(tomlWide.find(L"mtu = 1380\n") != std::wstring::npos,
+           "TOML mtu should be numeric");
+    Expect(tomlWide.find(L"auto") == std::wstring::npos,
+           "autoConnect is local metadata and must not leak into the vnt TOML");
+
+    wm::VntProfile noMode;
+    noMode.id = L"vnt-002.toml";
+    noMode.name = L"relay";
+    noMode.networkCode = L"123";
+    noMode.ip = L"10.10.0.3";
+    noMode.mode = wm::VntDeviceMode::No;
+    Expect(wm::ValidateVntProfile(noMode).ok,
+           "a fixed-IP profile without servers should validate");
+    const std::wstring noToml = wm::Utf8ToWide(wm::SerializeVntProfileToml(noMode));
+    Expect(noToml.find(L"device_mode = \"no\"") != std::wstring::npos,
+           "No mode should serialize as device_mode = no");
+    Expect(noToml.find(L"server = ") == std::wstring::npos,
+           "empty server list should be omitted from TOML");
+
+    wm::VntProfile bad = profile;
+    bad.name = L"   ";
+    Expect(!wm::ValidateVntProfile(bad).ok, "blank display name should be rejected");
+    bad = profile;
+    bad.networkCode.clear();
+    Expect(!wm::ValidateVntProfile(bad).ok, "missing network code should be rejected");
+    bad = profile;
+    bad.servers.clear();
+    bad.ip.clear();
+    Expect(!wm::ValidateVntProfile(bad).ok,
+           "a profile without servers and without a fixed IP should be rejected");
+    bad = profile;
+    bad.ip = L"10.10.0.999/24";
+    Expect(!wm::ValidateVntProfile(bad).ok, "an invalid fixed IP should be rejected");
+    bad = profile;
+    bad.mtu = L"100";
+    Expect(!wm::ValidateVntProfile(bad).ok, "an out-of-range MTU should be rejected");
+    bad = profile;
+    bad.id = L"../escape.toml";
+    Expect(!wm::ValidateVntProfile(bad).ok, "a path-traversal profile id should be rejected");
+
+    const std::vector<std::wstring> split =
+        wm::SplitVntServers(L"  tcp://a:1 , udp://b:2;c:3 ");
+    Expect(split.size() == 3 && split[0] == L"tcp://a:1" && split[1] == L"udp://b:2" &&
+               split[2] == L"c:3",
+           "server text should split on comma, semicolon and whitespace");
+    Expect(wm::JoinVntServers(split) == L"tcp://a:1, udp://b:2, c:3",
+           "servers should join with comma-space");
+
+    std::vector<wm::VntProfile> profiles = {profile, noMode};
+    const std::string json = wm::SerializeVntProfilesJson(profiles);
+    std::vector<wm::VntProfile> loaded;
+    Expect(wm::DeserializeVntProfilesJson(json, loaded), "profile JSON should deserialize");
+    Expect(loaded.size() == 2, "profile JSON should keep both profiles");
+    if (loaded.size() == 2) {
+        Expect(loaded[0].id == profile.id && loaded[0].name == profile.name &&
+                   loaded[0].password == profile.password &&
+                   loaded[0].autoConnect == profile.autoConnect &&
+                   loaded[0].servers == profile.servers,
+               "profile JSON should round-trip every field");
+        Expect(loaded[1].mode == wm::VntDeviceMode::No && !loaded[1].autoConnect,
+               "No mode and autoConnect defaults should round-trip");
+    }
+    Expect(!wm::DeserializeVntProfilesJson("not json", loaded),
+           "malformed profile JSON should fail cleanly");
+}
+
+void TestVntSnapshotMerge() {
+    wm::VntProfile first;
+    first.id = L"vnt-a.toml";
+    first.name = L"A";
+    wm::VntProfile second;
+    second.id = L"vnt-b.toml";
+    second.name = L"B";
+
+    wm::VntClientSnapshot client;
+    client.serviceRunning = true;
+    wm::VntInstanceStatus statusB;
+    statusB.id = L"vnt-b.toml";
+    statusB.status.phase = wm::VntPhase::Online;
+    statusB.status.virtualIp = L"10.26.0.2/24";
+    statusB.status.rttMs = 12;
+    client.instances.push_back(statusB);
+
+    const wm::VntSnapshot snapshot = wm::BuildVntSnapshot({first, second}, client);
+    Expect(snapshot.serviceRunning, "snapshot should expose the service state");
+    Expect(snapshot.entries.size() == 2, "snapshot should keep profile order");
+    if (snapshot.entries.size() == 2) {
+        Expect(snapshot.entries[0].profile.id == L"vnt-a.toml" &&
+                   snapshot.entries[0].status.phase == wm::VntPhase::Stopped,
+               "profiles without runtime status should default to Stopped");
+        Expect(snapshot.entries[1].status.phase == wm::VntPhase::Online &&
+                   snapshot.entries[1].status.virtualIp == L"10.26.0.2/24" &&
+                   snapshot.entries[1].status.rttMs == 12,
+               "runtime status should merge onto the matching profile");
+    }
+    Expect(wm::VntPhaseActive(wm::VntPhase::Starting) &&
+               wm::VntPhaseActive(wm::VntPhase::Online) &&
+               wm::VntPhaseActive(wm::VntPhase::Offline) &&
+               !wm::VntPhaseActive(wm::VntPhase::Stopped) &&
+               !wm::VntPhaseActive(wm::VntPhase::Error),
+           "only Starting/Online/Offline count as active phases");
+}
+
 int main() {
     TestCpuUsage();
     TestMemoryUsage();
@@ -1338,6 +1520,9 @@ int main() {
     TestUnknownGpuLuidDetection();
     TestGpuVersionFormatting();
 #endif
+    TestVntJson();
+    TestVntProfile();
+    TestVntSnapshotMerge();
     TestThermalClassification();
     TestResolvedThermalRules();
     TestHistoryTimeWindows();

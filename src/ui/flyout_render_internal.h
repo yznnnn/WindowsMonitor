@@ -158,6 +158,7 @@ struct RenderContext {
     std::vector<FlyoutHitTarget>& hits;
     double gapSeconds = 1.75;
     float networkScroll = 0.0f;
+    float panelHeight = kDetailMaxHeight;
 };
 
 struct InfoRow {

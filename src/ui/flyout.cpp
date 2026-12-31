@@ -94,13 +94,8 @@ double Flyout::GapThresholdSeconds() const {
 }
 
 int Flyout::ComputeLogicalHeight() const {
-    if (page_ == FlyoutPage::Main) {
-        const float height = kHeaderHeight + kPrimaryHeight + 10.0f +
-                             static_cast<float>(gpuRowSlots_) * kGpuRowHeight + 10.0f +
-                             kNetworkHeight + kFooterHeight;
-        return static_cast<int>(std::lround(height));
-    }
-    return 608;
+    return static_cast<int>(std::lround(
+        FlyoutPanelHeight(snapshot_, hardware_, page_, detailGpu_, gpuRowSlots_)));
 }
 
 void Flyout::ApplyLayout(bool reposition) {
@@ -302,7 +297,7 @@ float Flyout::NetworkMaxScroll() const {
     if (page_ != FlyoutPage::Network) {
         return 0.0f;
     }
-    return NetworkMaximumScroll(snapshot_);
+    return NetworkMaximumScroll(snapshot_, static_cast<float>(ComputeLogicalHeight()));
 }
 
 void Flyout::ClampNetworkScroll() {
@@ -801,8 +796,9 @@ void Flyout::Paint(HDC dc) {
         graphics.ScaleTransform(scale, scale);
 
         if (page_ == FlyoutPage::Network) {
+            const float panelHeight = static_cast<float>(pixelHeight) / scale;
             networkScroll_ =
-                std::clamp(networkScroll_, 0.0f, NetworkMaximumScroll(snapshot_));
+                std::clamp(networkScroll_, 0.0f, NetworkMaximumScroll(snapshot_, panelHeight));
         }
         static const SampleHistory kEmptyHistory;
         const FlyoutRenderInput input{graphics,

@@ -26,7 +26,7 @@ constexpr float kPrimaryHeight = 172.0f;
 constexpr float kGpuRowHeight = 92.0f;
 constexpr float kNetworkHeight = 134.0f;
 constexpr float kFooterHeight = 38.0f;
-constexpr float kDetailHeight = 608.0f;
+constexpr float kDetailMaxHeight = 608.0f;
 constexpr float kScrollViewportTop = 56.0f;
 // The download and upload trend cards share one row, so the adapter list
 // starts right below them instead of below two stacked cards.
@@ -97,8 +97,14 @@ struct FlyoutRenderInput {
 // hit regions for this frame and preserves the single-flush ClearType pass.
 void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& hits);
 
+// Logical height (DIP) the flyout window should use for a page. Detail pages
+// shrink to their painted content up to kDetailMaxHeight; the main page keeps
+// its GPU-row driven formula.
+float FlyoutPanelHeight(const Snapshot& snapshot, const HardwareInfo* hardware, FlyoutPage page,
+                        int detailGpu, std::size_t gpuRowSlots);
+
 // Scroll range helper used by Flyout's input/scroll state. Uses the same page
 // measurement as the renderer so scrolling and painted content cannot drift.
-float NetworkMaximumScroll(const Snapshot& snapshot);
+float NetworkMaximumScroll(const Snapshot& snapshot, float panelHeight);
 
 }  // namespace wm

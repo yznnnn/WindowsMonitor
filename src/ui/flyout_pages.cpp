@@ -9,12 +9,178 @@
 #include <vector>
 
 namespace wm {
+namespace {
+
+constexpr float kDetailBottomPadding = 24.0f;
+constexpr float kDetailFallbackHeight = 220.0f;
+
+// CPU detail geometry (DIP).
+constexpr float kCpuGraphTop = 60.0f;
+constexpr float kCpuGraphHeight = 155.0f;
+constexpr float kCpuInfoTop = 225.0f;
+constexpr float kCpuInfoRowHeight = 39.0f;
+constexpr float kCpuCoreSectionY = 337.0f;
+constexpr float kCpuCoreCardTop = 350.0f;
+constexpr float kCpuCoreCardWidth = 480.0f;
+constexpr float kCpuCoreBarTopInset = 17.0f;
+constexpr float kCpuCoreBarHeight = 58.0f;
+constexpr float kCpuCoreRowPitch = 91.0f;
+constexpr float kCpuCoreIndexBaseline = 75.0f;
+constexpr float kCpuCoreBottomInset = 19.0f;
+constexpr float kCpuCoreGridLeft = 33.0f;
+constexpr float kCpuCoreGridWidth = 445.0f;
+constexpr float kCpuCoreCellGap = 3.0f;
+
+struct CpuCoreGridMetrics {
+    int visible = 0;
+    int columns = 0;
+    int rows = 1;
+    float cellWidth = 0.0f;
+    float cardHeight = kCpuCoreBarTopInset + kCpuCoreIndexBaseline + kCpuCoreBottomInset;
+};
+
+CpuCoreGridMetrics MeasureCpuCoreGrid(const Snapshot& snapshot) {
+    CpuCoreGridMetrics metrics;
+    const int total = static_cast<int>(
+        std::min<std::size_t>(snapshot.cores.size(), static_cast<std::size_t>(kMaxVisibleCores)));
+    metrics.visible = total;
+    if (total > 0) {
+        metrics.columns = total > 32 ? 32 : std::min(16, total);
+        metrics.rows = (total + metrics.columns - 1) / metrics.columns;
+        metrics.cellWidth =
+            (kCpuCoreGridWidth - (static_cast<float>(metrics.columns) - 1.0f) * kCpuCoreCellGap) /
+            static_cast<float>(metrics.columns);
+    }
+    // The core card hugs its rows: one grid row is 91 DIP shorter than two.
+    metrics.cardHeight = kCpuCoreBarTopInset +
+                         static_cast<float>(metrics.rows - 1) * kCpuCoreRowPitch +
+                         kCpuCoreIndexBaseline + kCpuCoreBottomInset;
+    return metrics;
+}
+
+// Memory detail geometry (DIP).
+constexpr float kRamGraphTop = 60.0f;
+constexpr float kRamGraphHeight = 180.0f;
+constexpr float kRamSectionY = 273.0f;
+constexpr float kRamCardTop = 289.0f;
+constexpr float kRamCardHeight = 94.0f;
+constexpr float kRamDeviceSectionY = 419.0f;
+constexpr float kRamInfoTop = 435.0f;
+constexpr float kRamInfoRowHeight = 51.0f;
+
+std::size_t RamDeviceRowCount(const HardwareInfo* hardware) {
+    return (hardware != nullptr && !hardware->systemModel.empty()) ? 2 : 1;
+}
+
+// GPU detail geometry (DIP).
+constexpr float kGpuGraphTop = 60.0f;
+constexpr float kGpuGraphHeight = 168.0f;
+constexpr float kGpuSectionY = 262.0f;
+constexpr float kGpuInfoTop = 279.0f;
+constexpr float kGpuRowHeightIntegrated = 54.0f;
+constexpr float kGpuRowHeightDiscrete = 45.0f;
+
+std::vector<InfoRow> BuildGpuDetailRows(const Snapshot& snap, const GpuAdapterSample& gpu,
+                                        std::size_t index, const Palette& p) {
+    std::vector<InfoRow> rows;
+    if (gpu.memoryValid) {
+        rows.push_back({L"专用显存",
+                        FormatBytes(gpu.dedicatedUsageBytes, 1) + L" / " +
+                            FormatBytes(gpu.dedicatedVideoMemoryBytes, 1),
+                        p.white});
+        rows.push_back({L"共享显存", FormatBytes(gpu.sharedUsageBytes, 1), p.white});
+    } else {
+        rows.push_back({L"专用显存", snap.detailsSampled ? L"不可用" : L"采样中…", p.muted});
+    }
+    const ThermalState thermal = ResolveGpuThermal(snap, index);
+    if (thermal.hasReading) {
+        std::wstring label = L"核心温度";
+        if (!thermal.sensor.empty()) {
+            label += L" · " + thermal.sensor;
+        }
+        rows.push_back({label, ThermalDetailText(thermal), ThermalColor(p, thermal.band)});
+    } else {
+        rows.push_back({L"核心温度", ThermalUnavailableReason(snap), p.muted});
+    }
+    const std::wstring driver = !gpu.shortDriverVersion.empty()
+                                    ? gpu.shortDriverVersion
+                                    : gpu.driverVersion;
+    rows.push_back({L"驱动版本", driver.empty() ? L"不可用" : driver,
+                    driver.empty() ? p.muted : p.white});
+    if (!gpu.shortDriverVersion.empty() && !gpu.driverVersion.empty()) {
+        rows.push_back({L"Windows 驱动版本", gpu.driverVersion, p.white});
+    }
+    if (gpu.vendorId == 0x10DE || !gpu.cudaVersion.empty()) {
+        rows.push_back({L"CUDA 版本", gpu.cudaVersion.empty() ? L"不可用" : gpu.cudaVersion,
+                        gpu.cudaVersion.empty() ? p.muted : p.white});
+    }
+    return rows;
+}
+
+float GpuDetailRowHeight(std::size_t rowCount, bool integrated, float panelHeight) {
+    const float preferred = integrated ? kGpuRowHeightIntegrated : kGpuRowHeightDiscrete;
+    if (rowCount == 0) {
+        return preferred;
+    }
+    const float available = std::max(20.0f, panelHeight - kDetailBottomPadding - kGpuInfoTop);
+    return std::min(preferred, available / static_cast<float>(rowCount));
+}
+
+float GpuDetailHeight(const Snapshot& snapshot, int detailGpu) {
+    const std::size_t index = static_cast<std::size_t>(std::max(0, detailGpu));
+    if (index >= snapshot.gpus.size()) {
+        return kDetailFallbackHeight;
+    }
+    const GpuAdapterSample& gpu = snapshot.gpus[index];
+    const Palette palette = MakePalette(false);
+    const std::size_t rowCount = BuildGpuDetailRows(snapshot, gpu, index, palette).size();
+    const float preferred =
+        IsIntegratedGpu(gpu) ? kGpuRowHeightIntegrated : kGpuRowHeightDiscrete;
+    const float desired =
+        kGpuInfoTop + static_cast<float>(rowCount) * preferred + kDetailBottomPadding;
+    return std::min(kDetailMaxHeight, desired);
+}
+
+// Self and settings geometry (DIP).
+constexpr float kSelfInfoTop = 451.0f;
+constexpr float kSelfInfoRowHeight = 46.0f;
+constexpr int kSelfInfoRowCount = 2;
+
+constexpr float kSettingsCardTop = 60.0f;
+constexpr float kSettingsCardHeight = 443.0f;
+constexpr float kSettingsRowsTop = 60.0f;
+constexpr float kSettingsRowPitch = 85.0f;
+constexpr int kSettingsRowCount = 5;
+constexpr float kSettingsSelfCardTop = 515.0f;
+constexpr float kSettingsSelfCardHeight = 68.0f;
+
+float CpuDetailHeight(const Snapshot& snapshot) {
+    return kCpuCoreCardTop + MeasureCpuCoreGrid(snapshot).cardHeight + kDetailBottomPadding;
+}
+
+float RamDetailHeight(const HardwareInfo* hardware) {
+    return kRamInfoTop +
+           static_cast<float>(RamDeviceRowCount(hardware)) * kRamInfoRowHeight +
+           kDetailBottomPadding;
+}
+
+float SelfDetailHeight() {
+    return kSelfInfoTop + static_cast<float>(kSelfInfoRowCount) * kSelfInfoRowHeight +
+           kDetailBottomPadding;
+}
+
+float SettingsDetailHeight() {
+    return kSettingsSelfCardTop + kSettingsSelfCardHeight + kDetailBottomPadding;
+}
+
+}  // namespace
+
 void DrawCpuDetail(RenderContext& c) {
     Graphics& g = c.g;
     UiFonts& f = c.fonts;
     const Palette& p = c.p;
     const double range = static_cast<double>(c.settings.panelHistorySec);
-    DrawGraphCard(c, 16.0f, 60.0f, 480.0f, 155.0f, L"CPU 占用率",
+    DrawGraphCard(c, kCardLeft, kCpuGraphTop, kCardWidth, kCpuGraphHeight, L"CPU 占用率",
                   PercentStat(c.snap.cpu.valid, c.snap.cpu.percent, 1), p.cpu,
                   c.history.Series(HistorySeries::Cpu, 0, range), 100.0, L"100%");
 
@@ -40,47 +206,41 @@ void DrawCpuDetail(RenderContext& c) {
     } else {
         rows.push_back({L"封装温度", ThermalUnavailableReason(c.snap), p.muted});
     }
-    DrawInfoRows(c, 225.0f, rows, 39.0f);
+    DrawInfoRows(c, kCpuInfoTop, rows, kCpuInfoRowHeight);
 
     const std::size_t totalCores = c.snap.cores.size();
-    const int visible = static_cast<int>(std::min<std::size_t>(totalCores, kMaxVisibleCores));
-    DrawSection(c, 337.0f,
+    const CpuCoreGridMetrics grid = MeasureCpuCoreGrid(c.snap);
+    DrawSection(c, kCpuCoreSectionY,
                 totalCores == 0 ? L"逻辑处理器"
                                 : std::to_wstring(totalCores) + L" 个逻辑处理器",
                 L"占用率  0 – 100%");
-    DrawCard(c, 16.0f, 350.0f, 480.0f, 202.0f);
-    if (visible == 0) {
+    DrawCard(c, kCardLeft, kCpuCoreCardTop, kCpuCoreCardWidth, grid.cardHeight);
+    if (grid.visible == 0) {
         paint::DrawTextAt(g, c.snap.detailsSampled ? L"不可用" : L"采样中…", f.model, p.muted,
-                          34.0f, 385.0f);
+                          34.0f, kCpuCoreCardTop + 35.0f);
         return;
     }
-    const int columns = visible > 32 ? 32 : std::min(16, visible);
-    const int rowsCount = (visible + columns - 1) / columns;
-    const float gap = 3.0f;
-    const float cellWidth = (445.0f - (static_cast<float>(columns) - 1.0f) * gap) /
-                            static_cast<float>(columns);
-    const float top = 367.0f;
-    const float barHeight = 58.0f;
-    for (int i = 0; i < visible; ++i) {
-        const int row = i / columns;
-        const int col = i % columns;
-        const float x = 33.0f + static_cast<float>(col) * (cellWidth + gap);
-        const float y = top + static_cast<float>(row) * 91.0f;
-        paint::FillRoundedRect(g, x, y, cellWidth, barHeight, 4.0f, p.rule);
+    const float top = kCpuCoreCardTop + kCpuCoreBarTopInset;
+    for (int i = 0; i < grid.visible; ++i) {
+        const int row = i / grid.columns;
+        const int col = i % grid.columns;
+        const float x = kCpuCoreGridLeft +
+                        static_cast<float>(col) * (grid.cellWidth + kCpuCoreCellGap);
+        const float y = top + static_cast<float>(row) * kCpuCoreRowPitch;
+        paint::FillRoundedRect(g, x, y, grid.cellWidth, kCpuCoreBarHeight, 4.0f, p.rule);
         const double percent = std::clamp(c.snap.cores[static_cast<std::size_t>(i)], 0.0, 100.0);
         if (percent > 0.0) {
             // Preview uses value * 0.57 for the pixel height (100% => 57 DIP
             // of the 58 DIP track).
             const float clampedHeight =
-                std::min(barHeight, static_cast<float>(percent) * 0.57f);
+                std::min(kCpuCoreBarHeight, static_cast<float>(percent) * 0.57f);
             const float height = std::max(1.0f, clampedHeight);
-            paint::FillRoundedRect(g, x, y + barHeight - height, cellWidth, height,
+            paint::FillRoundedRect(g, x, y + kCpuCoreBarHeight - height, grid.cellWidth, height,
                                    std::min(3.0f, height / 2.0f), p.cpu);
         }
-        if (row < 2 || rowsCount <= 2) {
-            paint::DrawTextAt(g, std::to_wstring(i), f.coreIndex, p.mid, x + cellWidth / 2.0f,
-                              y + 75.0f, paint::HAlign::Center);
-        }
+        paint::DrawTextAt(g, std::to_wstring(i), f.coreIndex, p.mid,
+                          x + grid.cellWidth / 2.0f, y + kCpuCoreIndexBaseline,
+                          paint::HAlign::Center);
     }
 }
 
@@ -92,12 +252,12 @@ void DrawRamDetail(RenderContext& c) {
     const auto memoryPercent = MemoryUsagePercent(c.snap);
     const bool valid = memoryPercent.has_value();
     const double percent = memoryPercent.value_or(0.0);
-    DrawGraphCard(c, 16.0f, 60.0f, 480.0f, 180.0f, L"内存占用率",
+    DrawGraphCard(c, kCardLeft, kRamGraphTop, kCardWidth, kRamGraphHeight, L"内存占用率",
                   PercentStat(valid, percent, 1), p.ram,
                   c.history.Series(HistorySeries::Memory, 0, range), 100.0, L"100%");
-    DrawSection(c, 273.0f, L"物理内存",
+    DrawSection(c, kRamSectionY, L"物理内存",
                 valid ? FormatBytes(c.snap.memory.totalBytes, 1) : L"—");
-    DrawCard(c, 16.0f, 289.0f, 480.0f, 94.0f);
+    DrawCard(c, kCardLeft, kRamCardTop, kCardWidth, kRamCardHeight);
     paint::FillRoundedRect(g, 34.0f, 312.0f, 444.0f, 10.0f, 5.0f, p.rule);
     if (valid && percent > 0.0) {
         paint::FillRoundedRect(g, 34.0f, 312.0f, 444.0f * static_cast<float>(percent / 100.0),
@@ -116,14 +276,14 @@ void DrawRamDetail(RenderContext& c) {
     paint::DrawTextAt(g, valid ? usedText : L"已用  —", f.selfTitle, p.white, 50.0f, 357.0f);
     paint::DrawTextAt(g, valid ? freeText : L"可用  —", f.selfTitle, p.white, 311.0f, 357.0f);
 
-    DrawSection(c, 419.0f, L"设备信息", L"");
+    DrawSection(c, kRamDeviceSectionY, L"设备信息", L"");
     std::vector<InfoRow> rows;
     if (c.hardware != nullptr && !c.hardware->systemModel.empty()) {
         rows.push_back({L"设备型号", c.hardware->systemModel, p.white});
     }
     rows.push_back({L"总容量", valid ? FormatBytes(c.snap.memory.totalBytes, 1) : L"不可用",
                     valid ? p.white : p.muted});
-    DrawInfoRows(c, 435.0f, rows, 51.0f);
+    DrawInfoRows(c, kRamInfoTop, rows, kRamInfoRowHeight);
 }
 
 void DrawGpuDetail(RenderContext& c) {
@@ -138,51 +298,17 @@ void DrawGpuDetail(RenderContext& c) {
     const GpuAdapterSample& gpu = c.snap.gpus[index];
     const double range = static_cast<double>(c.settings.panelHistorySec);
     const bool utilizationValid = c.snap.detailsSampled && gpu.utilizationValid;
-    DrawGraphCard(c, 16.0f, 60.0f, 480.0f, 168.0f, L"GPU 占用率",
+    DrawGraphCard(c, kCardLeft, kGpuGraphTop, kCardWidth, kGpuGraphHeight, L"GPU 占用率",
                   PercentStat(utilizationValid, gpu.utilizationPercent, 0), p.gpu,
                   c.history.Series(HistorySeries::Gpu,
                                    GpuHistoryKey(gpu.luidHigh, gpu.luidLow, index), range),
                   100.0, L"100%");
-    DrawSection(c, 262.0f, gpu.name.empty() ? L"显卡" : gpu.name, L"");
+    DrawSection(c, kGpuSectionY, gpu.name.empty() ? L"显卡" : gpu.name, L"");
 
-    std::vector<InfoRow> rows;
-    if (gpu.memoryValid) {
-        rows.push_back({L"专用显存",
-                        FormatBytes(gpu.dedicatedUsageBytes, 1) + L" / " +
-                            FormatBytes(gpu.dedicatedVideoMemoryBytes, 1),
-                        p.white});
-        rows.push_back({L"共享显存", FormatBytes(gpu.sharedUsageBytes, 1), p.white});
-    } else {
-        rows.push_back({L"专用显存", c.snap.detailsSampled ? L"不可用" : L"采样中…",
-                        p.muted});
-    }
-    const ThermalState thermal = ResolveGpuThermal(c.snap, index);
-    if (thermal.hasReading) {
-        std::wstring label = L"核心温度";
-        if (!thermal.sensor.empty()) {
-            label += L" · " + thermal.sensor;
-        }
-        rows.push_back({label, ThermalDetailText(thermal), ThermalColor(p, thermal.band)});
-    } else {
-        rows.push_back({L"核心温度", ThermalUnavailableReason(c.snap), p.muted});
-    }
-    const std::wstring driver = !gpu.shortDriverVersion.empty()
-                                    ? gpu.shortDriverVersion
-                                    : gpu.driverVersion;
-    rows.push_back({L"驱动版本", driver.empty() ? L"不可用" : driver,
-                    driver.empty() ? p.muted : p.white});
-    if (!gpu.shortDriverVersion.empty() && !gpu.driverVersion.empty()) {
-        rows.push_back({L"Windows 驱动版本", gpu.driverVersion, p.white});
-    }
-    if (gpu.vendorId == 0x10DE || !gpu.cudaVersion.empty()) {
-        rows.push_back({L"CUDA 版本", gpu.cudaVersion.empty() ? L"不可用" : gpu.cudaVersion,
-                        gpu.cudaVersion.empty() ? p.muted : p.white});
-    }
-
-    const float preferred = IsIntegratedGpu(gpu) ? 54.0f : 45.0f;
-    const float available = std::max(20.0f, 596.0f - 279.0f);
-    const float rowHeight = std::min(preferred, available / static_cast<float>(rows.size()));
-    DrawInfoRows(c, 279.0f, rows, rowHeight);
+    const std::vector<InfoRow> rows = BuildGpuDetailRows(c.snap, gpu, index, p);
+    const float rowHeight =
+        GpuDetailRowHeight(rows.size(), IsIntegratedGpu(gpu), c.panelHeight);
+    DrawInfoRows(c, kGpuInfoTop, rows, rowHeight);
 }
 
 struct NetworkAdapterCard {
@@ -359,12 +485,14 @@ void DrawNetworkDetail(RenderContext& c) {
     const double range = static_cast<double>(c.settings.panelHistorySec);
     const NetworkRateSummary rate = PrimaryNetworkRate(c.snap);
 
-    // The adapter list can be much taller than the 608 DIP detail panel. Keep
+    // The adapter list can be taller than the panel's 608 DIP ceiling. Keep
     // the header fixed and scroll the entire content area (graphs included).
     // GDI+ clipping handles shapes and the GDI text pass gets the matching
     // device clip from Paint (ClearType is emitted after the GDI+ bitmap).
+    const float panelHeight = c.panelHeight;
     const GraphicsState viewportState = g.Save();
-    g.SetClip(RectF(0.0f, kScrollViewportTop, kLogicalWidth, kDetailHeight - kScrollViewportTop),
+    g.SetClip(RectF(0.0f, kScrollViewportTop, kLogicalWidth,
+                    std::max(0.0f, panelHeight - kScrollViewportTop)),
               Gdiplus::CombineModeReplace);
     g.TranslateTransform(0.0f, -c.networkScroll);
 
@@ -435,11 +563,11 @@ void DrawNetworkDetail(RenderContext& c) {
     }
     g.Restore(viewportState);
 
-    const float maxScroll = std::max(0.0f, contentBottom - kDetailHeight);
+    const float maxScroll = std::max(0.0f, contentBottom - panelHeight);
     if (maxScroll > 0.0f) {
         const float trackTop = 64.0f;
-        const float trackHeight = std::max(1.0f, kDetailHeight - 80.0f);
-        const float viewportHeight = kDetailHeight - kScrollViewportTop;
+        const float trackHeight = std::max(1.0f, panelHeight - 80.0f);
+        const float viewportHeight = panelHeight - kScrollViewportTop;
         const float contentSpan = std::max(1.0f, contentBottom - kScrollViewportTop);
         const float thumbHeight =
             std::clamp(trackHeight * viewportHeight / contentSpan, 36.0f, trackHeight);
@@ -478,7 +606,7 @@ void DrawSelfDetail(RenderContext& c) {
                             c.settings.intervalMs == 1000 ? L"1 秒" : L"2 秒", p.white});
     samplingRows.push_back({L"状态", c.paused ? L"已暂停" : L"正在采样",
                             c.paused ? p.hot : p.live});
-    DrawInfoRows(c, 451.0f, samplingRows, 46.0f);
+    DrawInfoRows(c, kSelfInfoTop, samplingRows, kSelfInfoRowHeight);
 }
 
 void DrawSegmented(RenderContext& c, float y, const std::vector<std::wstring>& labels,
@@ -513,7 +641,7 @@ void DrawSettingsDetail(RenderContext& c) {
     Graphics& g = c.g;
     UiFonts& f = c.fonts;
     const Palette& p = c.p;
-    DrawCard(c, 16.0f, 60.0f, 480.0f, 443.0f);
+    DrawCard(c, kCardLeft, kSettingsCardTop, kCardWidth, kSettingsCardHeight);
 
     const std::vector<std::wstring> themeLabels = {L"深色 · Dracula", L"浅色 · 蓝白"};
     const std::vector<std::wstring> modeLabels = {L"全部指标", L"仅网速", L"仅硬件"};
@@ -552,22 +680,48 @@ void DrawSettingsDetail(RenderContext& c) {
         {L"曲线时间范围", &rangeLabels, c.settings.panelHistorySec == 60 ? 1 : 0,
          kHitOptionHistory},
     };
-    for (int i = 0; i < 5; ++i) {
-        const float rowTop = 60.0f + static_cast<float>(i) * 85.0f;
+    for (int i = 0; i < kSettingsRowCount; ++i) {
+        const float rowTop = kSettingsRowsTop + static_cast<float>(i) * kSettingsRowPitch;
         paint::DrawTextAt(g, rows[i].title, f.settingsTitle, p.white, 34.0f, rowTop + 29.0f);
         DrawSegmented(c, rowTop + 42.0f, *rows[i].labels, rows[i].selected, rows[i].command);
     }
 
-    DrawCard(c, 16.0f, 515.0f, 480.0f, 68.0f);
-    AddHit(c, 16.0f, 515.0f, 496.0f, 583.0f, kHitSelf);
+    DrawCard(c, kCardLeft, kSettingsSelfCardTop, kCardWidth, kSettingsSelfCardHeight);
+    AddHit(c, kCardLeft, kSettingsSelfCardTop, kCardLeft + kCardWidth,
+           kSettingsSelfCardTop + kSettingsSelfCardHeight, kHitSelf);
     paint::DrawIcon(g, paint::Icon::Pulse, 45.0f, 549.0f, 19.0f, p.mid);
     paint::DrawTextAt(g, L"自身开销与版本", f.selfTitle, p.white, 68.0f, 554.0f);
     paint::DrawTextAt(g, L"v" + std::wstring(kVersion), f.selfVersion, p.mid, 448.0f, 554.0f,
                       paint::HAlign::Right);
     paint::DrawIcon(g, paint::Icon::ArrowRight, 471.0f, 549.0f, 14.0f, p.mid);
 }
-float NetworkMaximumScroll(const Snapshot& snapshot) {
-    return std::max(0.0f, NetworkContentBottom(snapshot) - kDetailHeight);
+float FlyoutPanelHeight(const Snapshot& snapshot, const HardwareInfo* hardware, FlyoutPage page,
+                        int detailGpu, std::size_t gpuRowSlots) {
+    switch (page) {
+        case FlyoutPage::Main: {
+            const std::size_t rows = std::max<std::size_t>(1, gpuRowSlots);
+            return kHeaderHeight + kPrimaryHeight + 10.0f +
+                   static_cast<float>(rows) * kGpuRowHeight + 10.0f + kNetworkHeight +
+                   kFooterHeight;
+        }
+        case FlyoutPage::Cpu:
+            return CpuDetailHeight(snapshot);
+        case FlyoutPage::Memory:
+            return RamDetailHeight(hardware);
+        case FlyoutPage::Gpu:
+            return GpuDetailHeight(snapshot, detailGpu);
+        case FlyoutPage::Network:
+            return std::min(kDetailMaxHeight, NetworkContentBottom(snapshot));
+        case FlyoutPage::Self:
+            return SelfDetailHeight();
+        case FlyoutPage::Settings:
+            return SettingsDetailHeight();
+    }
+    return kDetailMaxHeight;
+}
+
+float NetworkMaximumScroll(const Snapshot& snapshot, float panelHeight) {
+    return std::max(0.0f, NetworkContentBottom(snapshot) - panelHeight);
 }
 
 }  // namespace wm

@@ -506,20 +506,20 @@ std::wstring PercentStat(bool valid, double value, int decimals) {
 
 void DrawInterfaceMetricEditor(Graphics& graphics, UiFonts& fonts, const Palette& p,
                                const InterfaceMetricEditorState& editor,
-                               std::vector<FlyoutHitTarget>& hits) {
+                               std::vector<FlyoutHitTarget>& hits, float panelHeight) {
     constexpr float kLeft = 40.0f;
-    constexpr float kTop = 154.0f;
     constexpr float kWidth = 432.0f;
     constexpr float kHeight = 224.0f;
-    constexpr float kInnerLeft = kLeft + 24.0f;
-    constexpr float kInnerWidth = kWidth - 48.0f;
-    constexpr float kButtonTop = kTop + 166.0f;
+    const float kTop = std::max(kHeaderHeight + 16.0f, (panelHeight - kHeight) / 2.0f);
+    const float kInnerLeft = kLeft + 24.0f;
+    const float kInnerWidth = kWidth - 48.0f;
+    const float kButtonTop = kTop + 166.0f;
     constexpr float kButtonHeight = 36.0f;
 
     // The scrim makes it clear that the underlying network page is inactive
     // while the in-flyout editor owns the keyboard.
     SolidBrush scrim(Color(132, 0, 0, 0));
-    graphics.FillRectangle(&scrim, -2.0f, -2.0f, kLogicalWidth + 4.0f, kDetailHeight + 4.0f);
+    graphics.FillRectangle(&scrim, -2.0f, -2.0f, kLogicalWidth + 4.0f, panelHeight + 4.0f);
     paint::FillRoundedRect(graphics, kLeft, kTop, kWidth, kHeight, 14.0f, p.card);
     paint::DrawRoundedOutline(graphics, kLeft + 0.5f, kTop + 0.5f, kWidth - 1.0f,
                               kHeight - 1.0f, 14.0f, p.outline, 1.0f);
@@ -535,13 +535,13 @@ void DrawInterfaceMetricEditor(Graphics& graphics, UiFonts& fonts, const Palette
     paint::DrawTextAt(graphics, L"1–9999，越小越优先 · 同时更新可用的 IPv4 / IPv6",
                       fonts.small, p.muted, kInnerLeft, kTop + 79.0f);
 
-    constexpr float kInputTop = kTop + 90.0f;
+    const float kInputTop = kTop + 90.0f;
     constexpr float kInputHeight = 42.0f;
     paint::FillRoundedRect(graphics, kInnerLeft, kInputTop, kInnerWidth, kInputHeight, 8.0f,
                            p.bg);
     paint::DrawRoundedOutline(graphics, kInnerLeft + 0.5f, kInputTop + 0.5f, kInnerWidth - 1.0f,
                               kInputHeight - 1.0f, 8.0f, WithAlpha(p.accent, 170), 1.2f);
-    constexpr float kInputTextLeft = kInnerLeft + 14.0f;
+    const float kInputTextLeft = kInnerLeft + 14.0f;
     const float inputBaseline = kInputTop + 28.0f;
     if (editor.input.empty()) {
         paint::DrawTextAt(graphics, L"输入跃点数", fonts.info, p.muted, kInputTextLeft,
@@ -560,7 +560,7 @@ void DrawInterfaceMetricEditor(Graphics& graphics, UiFonts& fonts, const Palette
                           fonts.small, p.hot, kInnerLeft, kTop + 151.0f);
     }
 
-    auto addButton = [&hits](float left, float width, int command) {
+    auto addButton = [&hits, kButtonTop](float left, float width, int command) {
         FlyoutHitTarget hit;
         hit.left = left;
         hit.top = kButtonTop;
@@ -625,7 +625,8 @@ void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& 
                           input.gpuRowSlots,
                           hits,
                           input.gapSeconds,
-                          input.networkScroll};
+                          input.networkScroll,
+                          panelHeight};
 
     DrawHeader(context, input.page);
     const bool clippedScrollView = input.page == FlyoutPage::Network;
@@ -677,7 +678,8 @@ void RenderFlyout(const FlyoutRenderInput& input, std::vector<FlyoutHitTarget>& 
         // the opaque overlay or it would show through the editor.
         paint::ClearGdiTextPass();
         hits.clear();
-        DrawInterfaceMetricEditor(graphics, fonts, palette, *input.metricEditor, hits);
+        DrawInterfaceMetricEditor(graphics, fonts, palette, *input.metricEditor, hits,
+                                  panelHeight);
     }
 
     if (input.hoverCommand != 0) {

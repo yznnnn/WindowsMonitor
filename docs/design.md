@@ -18,6 +18,7 @@
 | GPU 驱动版本 | SetupAPI 显示设备属性，按 LUID 关联 DXGI 适配器；NVIDIA 短版本号和 CUDA 版本来自 NVML，已实现 |
 | 每网卡网速与 IP | IP Helper `GetAdaptersAddresses`（首选单播地址）+ `GetIfTable2`，64 位收发字节计数差值 / QPC 实际间隔，已实现 |
 | 温度 | 独立可选的 `SensorHost.exe`，.NET Framework C# + LibreHardwareMonitorLib 0.9.6（CPU 温度需要 PawnIO 2.2.0），命名管道 IPC，已实现 |
+| VNT 组网 | 内嵌 vnt v2.0.13 的 `vnt2_web.exe`（RCDATA 401），主程序解包启动为独立子进程（Job `KILL_ON_JOB_CLOSE`），`127.0.0.1` 临时端口 + 每启动随机 Bearer 令牌，经 `/api/*` 管理多个组网配置；已实现 |
 | 任务栏监控条 | 每个 `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` 一个无激活透明子窗口，每屏独立 DPI，默认开启，已实现 |
 | 打包 | 单个 `WindowsMonitor.exe`；版本号来自根目录 `VERSION`；可选温度辅助进程与第三方 DLL 作为 RCDATA 内嵌，启用时解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<sha256>\`；后续加签名安装包 |
 
@@ -29,6 +30,7 @@
 
 - `wm_model`：不依赖 Win32 采集器的模型层：指标计算、时间戳历史、值格式化、温度/主网卡/任务栏 GPU 选择、设置校验、采样计划和托盘 tooltip 文本。
 - `wm_collectors`：采样器、PDH/DXGI GPU 详情、WMI 硬件清单、IP Helper 网速/IP、温度管道与载荷。依赖 `wm_model`，对外封装系统库依赖。
+- `wm_vnt`：VNT 组网适配层：vnt2_web 载荷解包、子进程与 Job/日志捕获、WinHTTP+JSON API 客户端、后台控制线程与快照发布、本机配置档案读写。依赖 `wm_model`，不依赖 `platform`/`ui`，只由 `src/app` 与 `wm_tests` 链接。
 - `wm_platform`：HKCU 设置读写、任务计划开机启动、DPI/路径/全屏和 QPC 频率等 Win32 辅助。只依赖模型的设置类型与校验入口。
 - `wm_ui`：主面板、托盘、任务栏监控条、绘制、字体和主题。只链接 `wm_model` 与 `wm_platform`，不依赖系统采集器或进程生命周期代码。Flyout 的窗口/输入状态在 `flyout.cpp`，页面绘制在 `flyout_pages.cpp`，公共渲染上下文与主页面在 `flyout_render.cpp`。
 - `WindowsMonitor`：只有 `src/app/` 中的入口和 `App` 生命周期编排，组合上述库并附带版本/UI 资源。
@@ -106,6 +108,31 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 - 点击不激活：`WS_EX_NOACTIVATE`、`WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。左键向隐藏窗口发送被点击的监控条 HWND：面板可见时收起、隐藏时以该 bar 为锚点展开；右键向隐藏窗口发送菜单请求，打开与托盘图标相同的右键菜单（`ShowContextMenu`，包含打开详情、暂停/继续刷新、任务栏显示监控、温度监控、开机启动、关于和退出），不再直接跳到显示设置页；设置页仍可通过主面板右上角齿轮进入。`WM_SETCURSOR` 为手形。`TaskbarCreated`（Explorer 重启）、`WM_DISPLAYCHANGE`、每次采样都会同步任务栏列表并重建失效窗口；锁屏/睡眠只暂停采样和面板，不销毁监控条。
 - 任务栏曲线固定显示近 30 秒，不受显示设置里的 30/60 秒面板时间范围影响；暂停或采样失败时没有新快照，数值和曲线一起冻结，恢复后按 QPC 时间戳留下空白断线。纵向任务栏保留简单的纵向文本布局分支（当前环境未实测）。
 - 该方案依赖 Explorer 的任务栏窗口类及 `TrayNotifyWnd` 布局，不是公开扩展接口。Windows 11 副任务栏的 88 逻辑像素是经验回退值；若系统任务栏布局大幅变化，可能需要调整 `TaskbarBar` 中的定位。
+
+## VNT 组网
+
+### 冒烟结论（vnt2_web v2.0.13）
+
+在接入前用真实 `vnt2_web.exe`（`vnt2-x86_64-pc-windows-msvc-v2.0.13.zip`，SHA-256 与上游 release 一致）做了完整冒烟，以下行为写进了适配层与测试：
+
+- 启动 `--addr 127.0.0.1:0 --token <32+ 字符>` 可绑定临时端口，stdout 打印 `INFO HTTP API Listening on http://127.0.0.1:<port>`；就绪约 110–150 ms。缺省 token 会自动生成并打印，短 token 也被接受，因此令牌必须由主程序用 `BCryptGenRandom` 自行生成。端口占用时进程退出码 1、stderr 为 Win32 10048；非法 `--addr` 退出码 2。
+- 所有 `/api/*` 需要 `Authorization: Bearer <token>`，失败返回 HTTP 401；业务错误统一为 **HTTP 200 + `{"code":-1,"msg":...}`**（仅请求 JSON 格式错误为 422），客户端必须解析包体 `code`。
+- 配置接口 `POST /api/config {file_name?, config}`：不传 `file_name` 会生成毫秒时间戳名且不返回，所以主程序总是传入 `vnt-<16hex>.toml`；无扩展名自动补 `.toml`，其它扩展名、`..` 与路径分隔符被拒绝；保存时按 `StartConfig` 严格校验（缺 `network_code`、无 `server` 且无 `ip` 等直接报错）。TOML 的 `config_name` 即显示名。
+- `POST /api/start` 是**异步**的，成功只表示已受理；之后 `/api/start/status` 变为 `running` 或 `stopped`。失败时 `stopped` 实例残留在 `/api/instances`，需 `DELETE /api/instance?file_name=` 清理。失败原因分两处：TUN 创建等 vnt-core 错误写入 `/api/instance/logs`（最后一条 `error`，如“创建 TUN 失败：权限不足…”）；同组网冲突仅在进程 stdout（`ERROR 启动 VNT 实例 <file> 失败: 启动冲突：…未指定 device_id…`），实例日志只有 `[warn] 启动中断`。主程序因此同时读取 API 日志与捕获的 stdout。
+- 运行中修改配置保存成功但实例保持旧配置，`/api/info` 的 `config_changed` 为 true，`POST /api/restart`（约 10 ms，约 120 ms 回到 running）后生效；运行中的配置禁止删除（“此配置已被使用，不能删除”）。重复 start 返回 `code:-1` 且不影响原实例；stop 幂等并立即移除实例。
+- `/api/info` 提供 `ip/prefix_len/online_client_num/offline_client_num/direct_client_num/server_info[{connected,server_rtt}]/nat_type/encrypt/config_changed/current_config_name` 等字段。`no` 模式无需管理员即可连公共服务器（实测约 120–130 ms 到 running；`tun` 在非提权下 200 ms 内失败并给出管理员提示；2 秒内变为 Online）。
+- 资源：空闲 `vnt2_web` 工作集约 19.5 MB、私有约 6.2 MB、19 线程、0 子进程；2 个 `no` 模式实例时约 21 MB / 7.5 MB。强制结束进程后端口立即释放。`vnt2_web.exe` 启动时会把内嵌的 `wintun.dll` 释放到自身目录。
+
+### 架构与实现
+
+- 载荷：`third_party/vnt/vnt2_web.exe` 作为 RCDATA 资源 401 内嵌，`EnsureVntPayload` 按 SHA-256 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\vnt-<sha256>\vnt2_web.exe`（使用 `vnt-` 前缀，避开温度载荷清理逻辑只识别 64 位 hex 目录的规则）；提权时目录/文件套用仅 SYSTEM/Administrators 可写 ACL，非提权回退到 `runtime-unprivileged` 供开发探针使用。`--prepare-vnt` 供发布脚本解包校验。
+- 数据目录：`%LOCALAPPDATA%\WindowsMonitor\vnt\` 为 vnt2_web 的工作目录，保存 `vnt_config\*.toml`、`logs\`、`profiles.json` 与捕获 stdout/stderr 的 `vnt2-web.console.log`。提权时用 `EnsureSecureDirectory` 加固；`profiles.json` 保存档案全部字段（含 `autoConnect` 与密码）并原子写入 + 仅管理员可写 ACL。
+- `wm_vnt`：`VntService` 用 `CreateProcessW` + `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 只向子进程继承 NUL 与日志句柄，`CREATE_NO_WINDOW`，绑定 `KILL_ON_JOB_CLOSE` Job，轮询捕获输出解析监听端口；就绪超时 8 秒，失败附带输出尾部。`VntApi` 用 WinHTTP 直连 `127.0.0.1`（绕代理），2/2/2/4 秒超时与 4 MB 响应上限；`ParseVntEnvelope/ParseVntInfo/...` 为纯函数并有 `wm_tests` fixture 覆盖。`VntClient` 是独立工作线程：UI 线程只投递命令（SyncProfiles/SetWatch/Start/Restart/Stop/Delete）并读取互斥保护的 `VntClientSnapshot`，变化时 `PostMessage(kVntStateMessage)` 通知 App。
+- 状态机：`Stopped / Starting / Online / Offline / Error`。Start/Restart 先保存 TOML 再调用 API 并置 Starting；轮询 `/api/instances`、`/api/start/status`、`/api/info`，`stopped` 时从 stdout 的逐实例失败行或实例日志最后一条 error 取原因，然后 dismiss 残留实例；错误状态保留在快照中直到下次操作。运行中保存档案通过比较“启动时 TOML”与当前档案置 `configChanged`。服务进程意外退出时，活动状态转为 Error（“VNT 服务已退出”）。服务启动时清理不在档案列表中的 `vnt_config` 文件并重推所有档案。
+- 生命周期：主程序启动时加载档案；存在 `autoConnect` 档案才立即拉起服务并请求启动。打开组网页（`Action::VntWatch`）时若已有档案且服务未运行则懒启动并轮询；有连接在运行或组网页可见时每秒轮询，其余时间不轮询；服务运行中但无活动连接且组网页关闭满 5 分钟回收 `vnt2_web`（`kIdleServiceTimeoutMs`）。主程序退出时 `VntClient::Stop()` 终止子进程并发布最终快照；Job 兜底防孤儿进程。不实现 `VntService` 级自动重连，失败后由用户再次操作重试。
+- 关键目录/分层：模型层 `core/json.*`（UTF-8 JSON 解析/序列化）、`core/vnt_types.h`（档案与状态结构）、`core/vnt_profile.*`（校验、TOML 输出、`profiles.json` 往返、server 文本拆分）、`core/vnt_state.*`（`BuildVntSnapshot` 合并）；适配层 `src/vnt/*`；App 持有 `vntProfiles_` 与 `vntSnapshot_`，处理同步消息 `ui::kVntProfileMessage`（`VntProfileRequest` 校验、落盘、生成 id）、异步动作 `Action::VntConnect/VntDisconnect/VntRestart/VntDelete/VntWatch`（删除前 `MessageBoxW` 确认）和 `kVntStateMessage`。
+- 界面：主面板网络卡下方“组网”卡（头部 44 DIP + 每档案行 48 DIP，最多 3 行，超出显示“查看全部 N 个”；无档案显示“暂无组网配置”引导），每行含状态点、名称、状态摘要、连接/停止胶囊按钮；点击行或头部进入“组网”详情页。详情页内容区可滚动（与网络详情共用 `contentScroll_` 与滚动条绘制）：档案卡片 116 DIP（状态徽标、信息行、连接/停止、重启、编辑、删除）与底部“+ 新建组网配置”。编辑浮层为 432×432 DIP 居中面板，7 个文本字段（显示名称、服务端、组网编号、组网口令（星号掩码）、设备名称、固定虚拟 IP、MTU）分两列排布，加设备模式（虚拟网卡/无网卡）与启动时自动连接（开/关）分段控件；Tab/上下键切换字段、Enter 保存、Esc 取消、点击字段聚焦；保存通过同步消息交 App 校验，错误直接显示在浮层中。新界面汉字均在现有字体子集内（“码/填/添/迟/闭”等缺失字已用“口令/请输入”等措辞规避）。
+- 已知边界：首版只开放 `tun`/`no`，`tap` 需预装 tap-windows 未接入；与 VNT Desktop 等同机组网编号客户端冲突时表现为启动失败的 Error 文案；vnt2_web 的 `/api/*` 是上游内部接口，已锁定 v2.0.13 并在 `wm_vnt` 做薄适配，升级需回归 `wm_tests` fixture 与探针；非提权冒烟覆盖了 `no` 模式在线/重启/冲突/TUN 失败路径，TUN 成功路径依赖主程序 `requireAdministrator` 需在提权环境验证。
 
 ## GPU 采集
 

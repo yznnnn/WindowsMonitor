@@ -13,8 +13,8 @@ The build toolchain is w64devkit (cmake, ninja, g++ and objdump) on PATH.
 
 The main executable embeds a requireAdministrator manifest. The smoke test
 launches it with the RunAsInvoker compatibility layer only to exercise the
-non-privileged --version and --prepare-temperature entry points without a UAC
-prompt; the embedded manifest itself is checked separately.
+non-privileged --version, --prepare-temperature and --prepare-vnt entry points
+without a UAC prompt; the embedded manifest itself is checked separately.
 #>
 [CmdletBinding()]
 param(
@@ -269,6 +269,17 @@ try {
         }
     }
     Write-Host "Single-file smoke test passed: embedded temperature payload extracted to $helperPath"
+
+    $vntServicePath = (Invoke-WindowsMonitorCli -Executable $smokeExe -Argument '--prepare-vnt' -OutputPath (Join-Path $smokeRoot 'vnt.txt')).Trim()
+    if ([string]::IsNullOrWhiteSpace($vntServicePath) -or -not (Test-Path -LiteralPath $vntServicePath -PathType Leaf)) {
+        throw "The embedded VNT service was not extracted correctly: '$vntServicePath'"
+    }
+    $expectedVntHash = (Get-FileHash -LiteralPath (Join-Path $root 'third_party\vnt\vnt2_web.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $extractedVntHash = (Get-FileHash -LiteralPath $vntServicePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($extractedVntHash -ne $expectedVntHash) {
+        throw "The extracted VNT service does not match third_party\vnt\vnt2_web.exe ($extractedVntHash)."
+    }
+    Write-Host "Single-file smoke test passed: embedded VNT service extracted to $vntServicePath"
 } finally {
     if ($hadCompatLayer) {
         $env:__COMPAT_LAYER = $previousCompatLayer
@@ -298,6 +309,7 @@ $licenseFiles = @(
     'third_party\librehardwaremonitor\LICENSE-HidSharp.txt',
     'third_party\librehardwaremonitor\LICENSE-LibreHardwareMonitor.txt',
     'third_party\librehardwaremonitor\LICENSE-Microsoft-MIT.txt',
+    'third_party\vnt\LICENSE',
     'resources\fonts\OFL-Inter.txt',
     'resources\fonts\OFL-NotoSansSC.txt'
 )

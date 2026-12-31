@@ -6,7 +6,7 @@
 
 > 截图来自 0.3.6 深色主题主面板；为保护隐私，图中的 IPv4/IPv6 地址已替换为文档示例地址。
 
-当前版本 `0.5.3` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.5.3-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件内嵌在 exe 中，首次启用温度监控时才解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
+当前版本 `0.5.3` 以根目录 [VERSION](VERSION) 为唯一来源。发布形态是单个可执行文件 `WindowsMonitor-0.5.3-win-x64.exe`：可选温度辅助进程、LibreHardwareMonitorLib 0.9.6 及其依赖 DLL 共 13 个文件，以及可选“组网”功能使用的 vnt2_web（vnt v2.0.13）内嵌在 exe 中，首次启用温度监控或组网时才分别解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime`。主程序 manifest 为 `requireAdministrator`，每次启动都会弹出 UAC 确认；确认后以管理员权限运行。开机启动由任务计划程序的最高权限任务完成，不会弹 UAC。
 
 ## 当前功能
 
@@ -16,6 +16,7 @@
 - GPU：DXGI 枚举适配器，PDH `GPU Engine` 聚合占用率，`GPU Adapter Memory` 读取专用/共享显存；SetupAPI 按 LUID 匹配显示适配器并读取 Windows 驱动版本。NVIDIA 适配器仅在适配器枚举时通过 NVML 读取短版本号（如 `560.94`）、最高 CUDA 版本（如 `12.6`）和慢降温度阈值后立即卸载 NVML，不在每秒采样中加载 NVML；读不到时显示对应版本不可用
 - 每网卡实时网速与 IP：IP Helper `GetAdaptersAddresses` 获取 Windows 可见的网卡列表和首选 IPv4/IPv6 单播地址，`GetIfTable2` 按 LUID 读取 64 位收发字节计数，按实际采样间隔计算每张网卡的接收/发送速率；过滤层不重复统计。每张网卡还按 IPv4/IPv6 分别读取接口跃点，区分自动与手动状态
 - 可选温度：独立 `WindowsMonitor.SensorHost.exe`，通过 LibreHardwareMonitorLib 0.9.6 读取 CPU/GPU 温度，经命名管道发送给主程序；CPU 温度需要单独安装 PawnIO 2.2.0 签名驱动，GPU 温度不需要
+- VNT 组网（可选）：内嵌 vnt v2.0.13 的 `vnt2_web` 本地服务（vnt2_web.exe 作为 RCDATA 资源随 exe 分发），主面板网络卡下方新增“组网”卡片（每档案一行，最多 3 行 + 查看全部），详情页支持多个组网配置的新建/编辑/删除、连接/停止/重启、每配置“启动时自动连接”，展示在线/离线/连接中/错误/已停止、虚拟 IP、在线节点数、服务端 RTT、端到端加密与“配置已修改，重启后生效”。配置保存到 `%LOCALAPPDATA%\WindowsMonitor\vnt\profiles.json`（仅 SYSTEM/Administrators 可写），TOML 由 vnt2_web 管理在 `vnt\vnt_config\`。vnt2_web 仅监听 `127.0.0.1` 随机端口并每次启动使用随机 Bearer 令牌；随主程序退出（Job Object `KILL_ON_JOB_CLOSE`），所有连接停止且组网页关闭满 5 分钟后空闲回收，下次操作自动重启。首版编辑表单仅支持 `tun`（虚拟网卡）与 `no`（无网卡）模式；`tap` 模式未开放
 - D2 托盘图标：内嵌主图标与深浅任务栏托盘图标，跟随系统任务栏主题
 - 左键托盘图标：打开详情弹窗
 - 右键菜单：打开详情、暂停/继续刷新、在任务栏显示监控、温度监控、开机启动、关于、退出；托盘图标和任务栏监控条共用同一份菜单
@@ -60,11 +61,11 @@ ctest --preset ninja-release
 
 | 路径 | 用途 |
 |---|---|
-| `out\build\ninja-release\bin\WindowsMonitor.exe` | 主程序（内嵌温度辅助进程载荷与 UI 字体子集，约 6.0 MB） |
+| `out\build\ninja-release\bin\WindowsMonitor.exe` | 主程序（内嵌温度辅助进程、vnt2_web 载荷与 UI 字体子集，约 16 MB） |
 | `out\build\ninja-release\bin\wm_probe.exe`、`out\build\ninja-release\bin\wm_temp_probe.exe` | 诊断工具 |
 | `out\build\ninja-release\bin\wm_model_tests.exe`、`wm_tests.exe` | 模型层单元测试；含采集器/温度载荷的完整单元测试 |
 | `out\build\ninja-release\bin\wm_calibrate.exe` | 数据校准工具（受控负载 + JSONL 记录） |
-| `out\build\ninja-release\lib\libwm_model.a`、`libwm_collectors.a`、`libwm_platform.a`、`libwm_ui.a` | 静态库（中间产物） |
+| `out\build\ninja-release\lib\libwm_model.a`、`libwm_collectors.a`、`libwm_vnt.a`、`libwm_platform.a`、`libwm_ui.a` | 静态库（中间产物） |
 
 构建输出不再包含散放的 `WindowsMonitor.SensorHost.exe` 和依赖 DLL：辅助进程加 12 个 DLL 作为 RCDATA 资源内嵌在 `WindowsMonitor.exe`（以及 `wm_temp_probe.exe`）中；编译后的辅助进程和 DLL 中间文件在 `out\build\ninja-release\sensorhost`。构建中间文件仍在各构建树内。MSVC 多配置生成器同样把可执行文件放到 `out\build\vs2022\bin`。
 
@@ -89,7 +90,7 @@ pwsh -File .\tools\release.ps1
 
 开发期间可加 `-AllowDirty` 跳过干净工作树和 tag 校验，仅作本地验证；脚本会打印警告并在元数据中标记 `dirty`。当前未配置代码签名，Windows 可能对新的未签名下载显示 SmartScreen 提示。完整流程、约束和待办见 [docs/release.md](docs/release.md)。
 
-本项目采用 [MIT License](LICENSE)。LibreHardwareMonitorLib 0.9.6 及其依赖、内嵌字体的许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目采用 [MIT License](LICENSE)。LibreHardwareMonitorLib 0.9.6 及其依赖、VNT（vnt2_web，Apache-2.0）与内嵌字体的许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 运行
 
@@ -104,6 +105,8 @@ pwsh -File .\tools\release.ps1
 任务栏监控默认开启，会为每个存在的 Windows 任务栏创建一个只读监控条；Windows 设置里需要开启“在所有显示器上显示我的任务栏”，没有任务栏的屏幕不会出现监控条。监控条会自动隐藏在全屏应用或被 Windows 隐藏的任务栏后面，也会随 Explorer 重启和显示器变化重建。开关状态保存在 `HKCU\Software\WindowsMonitor\TaskbarBarEnabled`。左键点击监控条打开详情，右键打开菜单。
 
 温度监控默认关闭。右键托盘菜单勾选“温度监控”后，主程序会把内嵌的辅助进程和 12 个依赖 DLL 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\<载荷 SHA-256>\`（目录与文件均仅允许 SYSTEM/Administrators 写入）并启动独立的 `WindowsMonitor.SensorHost.exe`；已有有效载荷经全字节比对后直接复用，损坏或权限被篡改会重新写入并收紧 ACL。主程序已是管理员，辅助进程继承提升的令牌并绑定 `KILL_ON_JOB_CLOSE` Job Object，主程序退出或崩溃时辅助进程随之终止；辅助进程意外退出时主程序按 5 秒节流有限重连（连续失败 3 次停止并提示，可手动重开）。**CPU 温度还需要系统安装 PawnIO 2.2.0**（官方签名驱动；只安装一次）；没有 PawnIO 时 GPU 温度仍可用，CPU 温度显示不可用。温度会显示在主面板卡片的温度区、任务栏监控条及对应的 CPU / GPU 详情页中。
+
+VNT 组网从主面板底部“组网”卡片进入：卡片每档案一行显示状态、虚拟 IP / 节点 / RTT 与连接/停止按钮，点击“管理”或任一行进入组网详情页；详情页可新建、编辑、删除配置，重启需配置生效时卡片会提示“已修改，重启后生效”。vnt2_web 是随 exe 内嵌的独立子进程，仅监听 `127.0.0.1` 的临时端口并带每次启动随机生成的 Bearer 令牌，数据目录 `%LOCALAPPDATA%\WindowsMonitor\vnt\` 仅 SYSTEM/Administrators 可写；同机组网编号单实例锁与 VNT Desktop 等其它客户端冲突时，错误原因会显示在对应配置卡片上。组网密码按 vnt 的要求以明文保存在该受保护目录的 TOML / profiles.json 中。`--prepare-vnt` 仅供发布脚本解包并校验内嵌的 vnt2_web.exe。
 
 网卡收发字节差在任务栏非“仅硬件”模式或详情弹窗可见时采样；IP 地址与接口跃点（`GetIpInterfaceEntry`）只在详情弹窗打开的全量模式下刷新，任务栏轻量模式沿用最近缓存的元数据。任务栏监控条显示已连接且速率有效的**物理网卡**的合计上传/下载速率，不把断开或尚未建立基准的网卡计入。VPN 隧道、虚拟交换机等虚拟适配器看到的流量会被承载它的物理网卡重复计数，所以合计优先只统计 `HardwareInterface` 网卡；没有可用物理网卡时（例如虚拟机）才退回为所有已连接网卡求和。详情弹窗仍逐张网卡显示。新出现的网卡、重新连接的网卡或计数器归零后会先重建基准，第一帧显示“采样中…”，下一帧才显示速率，避免把累计计数或重置误算成瞬时尖峰。IP 只显示 DAD 状态为 Preferred 且仍在有效期内的地址；IPv6 链路本地地址附带 scope id（如 `%5`）。
 

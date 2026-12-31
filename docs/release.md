@@ -26,6 +26,12 @@ release\0.5.3\WindowsMonitor-0.5.3-win-x64.exe
 4. 温度辅助进程仍是独立的 .NET Framework 4.8 进程，只在启用温度时运行，由已提升的主程序启动并继承管理员令牌；不再需要单独提权即可读取温度。Windows 10 1903+ 和 Windows 11 自带 .NET Framework 4.8；1809 等旧系统需另行安装。
 5. LibreHardwareMonitorLib 0.9.6 已移除 WinRing0。CPU 温度还需要单独安装 **PawnIO 2.2.0**（官方签名安装包：<https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe>，安装程序也带数字签名）。未安装 PawnIO 时 GPU 温度仍可用，CPU 温度显示不可用；不要再安装或放行 WinRing0 驱动。
 
+可选“组网”功能的本地控制服务 `vnt2_web.exe`（VNT v2.0.13，Apache-2.0）同样作为 RCDATA（ID 401）内嵌在同一个 exe 中：
+
+1. 首次启用组网（启动任意配置）或运行 `--prepare-vnt` 时，主程序按内嵌载荷的 SHA-256 解包到 `%LOCALAPPDATA%\WindowsMonitor\runtime\vnt-<sha256>\vnt2_web.exe`；非提权场景（开发探针或 `--prepare-vnt` 冒烟）回退到 `runtime-unprivileged\vnt-<sha256>\`。提权时沿用 `runtime` 根目录的管理员专属 ACL，载荷目录与文件只允许 SYSTEM/Administrators 写入；`vnt-` 前缀也避免与温度载荷清理逻辑（只识别 64 位 hex 目录）互相删除。
+2. 主程序以 `--addr 127.0.0.1:0` 和每次启动随机生成的 Bearer 令牌启动 `vnt2_web.exe`（只监听本地回环临时端口），绑定 `KILL_ON_JOB_CLOSE` Job，主程序退出时随之终止；`vnt2_web.exe` 启动时会把内嵌的 `wintun.dll` 释放到自身目录。
+3. 组网档案与 vnt2_web 的配置、日志保存在 `%LOCALAPPDATA%\WindowsMonitor\vnt\`（提权时仅 SYSTEM/Administrators 可写）；按 vnt 的要求，组网密码以明文保存在该目录的 `profiles.json` 与 `vnt_config\*.toml` 中。无活动连接且组网页关闭满 5 分钟后主程序回收 `vnt2_web.exe`，下次操作再自动拉起。
+
 `release\<version>\` 中同时生成非运行时文件：
 
 - `SHA256SUMS`：本次生成的 `WindowsMonitor-<version>-win-x64.exe` 的 SHA-256，用于检查下载完整性。
@@ -62,8 +68,8 @@ pwsh -File .\tools\release.ps1
 - 运行 `ctest`（可用 `-SkipTests` 跳过，但正式发布不要跳过）；
 - `FileVersionInfo` 与 `VERSION` 一致，并从 PE 资源精确提取 `RT_MANIFEST`（类型 24、ID 1）解析 XML 确认 `requestedExecutionLevel` 为 `requireAdministrator`，同时检查 `DllCharacteristics` 含 `DYNAMIC_BASE` 与 `NX_COMPAT`；
 - 用 `objdump -p` 确认每个导入 DLL 都存在于 `%SystemRoot%\System32`；出现 `libstdc++`/`libgcc` 等依赖会失败；
-- 把只有 `WindowsMonitor.exe` 的空目录里的 exe 复制到临时目录，用 `RunAsInvoker` 兼容层运行 `--version` 和 `--prepare-temperature`，确认版本输出和温度载荷解包不依赖旁边文件；兼容层只用于不让 UAC 卡住本地冒烟，正常启动仍走 `requireAdministrator`；
-- 写入 `release\<version>\`，生成只覆盖当前版本 exe 的校验和、发布元数据，以及包含项目与第三方许可文本的 `licenses.zip`。
+- 把只有 `WindowsMonitor.exe` 的空目录里的 exe 复制到临时目录，用 `RunAsInvoker` 兼容层运行 `--version`、`--prepare-temperature` 和 `--prepare-vnt`，确认版本输出、温度载荷与 VNT 服务解包不依赖旁边文件，且解包出的 `vnt2_web.exe` SHA-256 与 `third_party\vnt\vnt2_web.exe` 一致；兼容层只用于不让 UAC 卡住本地冒烟，正常启动仍走 `requireAdministrator`；
+- 写入 `release\<version>\`，生成只覆盖当前版本 exe 的校验和、发布元数据，以及包含项目与第三方许可文本（含 vnt 的 Apache-2.0 许可证）的 `licenses.zip`。
 
 默认使用独立的 `out\release` 构建目录，产物在 `release\<version>\`；`out/` 与 `release/` 都被 `.gitignore` 忽略，开发/预设构建位于 `out/build/<preset>`。
 
@@ -86,8 +92,9 @@ pwsh -File .\tools\release.ps1
 - 从只含 exe 的目录启动，接受 UAC 后托盘常驻、详情弹窗可用，任务栏监控条右键能打开与托盘相同的菜单；
 - 已安装 PawnIO 2.2.0 时，首次勾选“温度监控”能启动继承管理员令牌的辅助进程，GPU 和 CPU 温度出现；卸载 PawnIO 后只剩 GPU 温度；
 - 托盘菜单“开机启动”能创建任务计划中的 `WindowsMonitor` 任务（最高权限、登录时运行）；取消勾选能删除该任务，且旧的 HKCU Run 值不存在；
-- 检查 `%LOCALAPPDATA%\WindowsMonitor\runtime` 下只保留当前载荷目录；
-- 退出后 `WindowsMonitor.exe` 和 `WindowsMonitor.SensorHost.exe` 进程均已结束。
+- 打开主面板，确认“组网”卡片与详情页可新建/编辑配置；使用 `no`（无网卡）模式连接公共或自建服务端后显示在线、虚拟 IP 与 RTT；`tun` 模式在提权环境下能创建虚拟网卡并正常收发；
+- 检查 `%LOCALAPPDATA%\WindowsMonitor\runtime` 下只保留当前载荷目录（温度载荷为 64 位 hex，VNT 载荷为 `vnt-<sha256>`）；
+- 退出后 `WindowsMonitor.exe`、`WindowsMonitor.SensorHost.exe` 与 `vnt2_web.exe` 进程均已结束。
 
 ## 待办
 

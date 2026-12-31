@@ -57,6 +57,7 @@ set(WM_LICENSE_SOURCE_FILES
   "third_party/librehardwaremonitor/LICENSE-LibreHardwareMonitor.txt"
   "third_party/librehardwaremonitor/LICENSE-HidSharp.txt"
   "third_party/librehardwaremonitor/LICENSE-Microsoft-MIT.txt"
+  "third_party/vnt/LICENSE"
   "resources/fonts/OFL-Inter.txt"
   "resources/fonts/OFL-NotoSansSC.txt")
 set(_wm_license_bundle "WindowsMonitor Third-Party License Notices\n")
@@ -66,6 +67,7 @@ set(_wm_license_titles
   "Mozilla Public License 2.0 (LibreHardwareMonitorLib, DiskInfoToolkit, RAMSPDToolkit-NDD, BlackSharp.Core)"
   "Apache License 2.0 (HidSharp)"
   "MIT License (.NET runtime assemblies)"
+  "Apache License 2.0 (vnt / vnt2_web)"
   "SIL Open Font License 1.1 (Inter)"
   "SIL Open Font License 1.1 (Noto Sans SC)")
 list(LENGTH WM_LICENSE_SOURCE_FILES _wm_license_count)

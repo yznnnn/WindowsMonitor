@@ -45,6 +45,20 @@ MPL-2.0 组件的对应源码可从上游获取：
 **PawnIO 不随本项目分发。** CPU 温度需要用户自行安装官方 PawnIO 2.2.0 签名安装包，
 相关链接见 [`third_party/librehardwaremonitor/README.md`](third_party/librehardwaremonitor/README.md)。
 
+## VNT 组网服务（vnt2_web）
+
+`third_party/vnt/vnt2_web.exe` 来自 VNT v2.0.13 官方 Windows x64 发布包，作为可选
+“组网”功能的本地控制服务内嵌在 `WindowsMonitor.exe` 中（RCDATA 资源 ID 401），
+首次使用组网时解压到 `%LOCALAPPDATA%\WindowsMonitor\runtime\vnt-<sha256>\`。
+vnt2_web 运行时会将其内嵌的 `wintun.dll` 释放到自身目录。本项目未修改该二进制。
+组件版本、SHA-256 与来源见 [`third_party/vnt/README.md`](third_party/vnt/README.md)。
+
+| 组件 | 版本 | 许可证 | 许可证原文 |
+|---|---:|---|---|
+| vnt / vnt2_web | 2.0.13 | Apache-2.0 | [`third_party/vnt/LICENSE`](third_party/vnt/LICENSE) |
+
+上游源码：<https://github.com/vnt-dev/vnt/releases/tag/v2.0.13>
+
 ## 内嵌字体
 
 主程序内嵌了下列字体的静态子集，按其 SIL Open Font License 1.1 分发。
@@ -60,6 +74,6 @@ MPL-2.0 组件的对应源码可从上游获取：
 本声明及上述第三方许可证、字体 OFL 全文也会内嵌进 `WindowsMonitor.exe`（资源 ID 205），
 可直接在主程序托盘右键菜单“关于 WindowsMonitor”弹窗中选择查看，单独转发裸 exe 时许可声明不会丢失。
 
-`tools/release.ps1` 仍会把本声明、项目 `LICENSE` 和上述五份第三方许可证原文收集到
+`tools/release.ps1` 仍会把本声明、项目 `LICENSE` 和上述第三方许可证原文（含 vnt 的 Apache-2.0）收集到
 `release/<version>/WindowsMonitor-<version>-win-x64-licenses.zip`，并在 `release/<version>/` 目录保留 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`。
 GitHub Release 发布时仍建议同时上传 `licenses.zip` 作为推荐归档方式。

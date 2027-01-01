@@ -2,6 +2,14 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN/)。
 
+## [0.6.1] - 2027-01-01
+
+### 新增
+
+- 新增高负载浸泡测试工具 `tools/soak/SoakHarness.cs` 与 HTML 报告脚本 `tools/soak/report.ps1`：支持持续 CPU/内存/GPU/网络/磁盘负载、稀疏真实交互（面板查看、设置切换、暂停、温度开关、VNT 连接/重启/空闲回收、Explorer 重启、SensorHost 恢复、单实例唤起）、每 2 秒资源与 UI 延迟采样、崩溃/孤儿进程检测及自动生成含趋势图和泄漏判据的报告。
+- 完成 0.6.0 发布包 12 小时高负载浸泡测试（非提权 `RunAsInvoker`）：PASS，0 失败/0 警告/0 崩溃，238 个动作全部成功；私有字节均值 14.0 MB、最大 16.3 MB（前后段中位数 +0.88 MB），工作集均值 58.2 MB，句柄 649→652，GDI/USER 无增长，UI 响应最大 8 ms，主程序平均 CPU 0.49% 单核；VNT 空闲回收、SensorHost 强杀恢复约 6.3 秒、Explorer 重启恢复约 1.0 秒均通过。未覆盖管理员专属路径与真实睡眠/锁屏、网卡禁用，24 小时 soak 仍待执行。
+- 本版本未修改产品运行时代码，仅新增测试工具与文档并同步版本号。
+
 ## [0.6.0] - 2026-12-31
 
 ### 新增

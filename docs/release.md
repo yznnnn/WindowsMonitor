@@ -2,12 +2,12 @@
 
 ## 版本号
 
-仓库根目录的 [`VERSION`](../VERSION) 是产品版本的唯一可写来源，当前为 `0.6.0`，遵循 SemVer 2.0.0：
+仓库根目录的 [`VERSION`](../VERSION) 是产品版本的唯一可写来源，当前为 `0.6.1`，遵循 SemVer 2.0.0：
 
 - 功能新增提升 `MINOR`，兼容性修复提升 `PATCH`，不兼容变更提升 `MAJOR`。已发布的版本号不重写，修复后发新版本。
-- 预发布版本写成 `0.6.0-rc.1`；Git tag 在版本前加 `v`，例如 `v0.6.0`。正式发布要求 tag 正好指向 `HEAD`。
+- 预发布版本写成 `0.6.1-rc.1`；Git tag 在版本前加 `v`，例如 `v0.6.1`。正式发布要求 tag 正好指向 `HEAD`。
 - CMake 读取 `VERSION` 生成构建目录下的 `generated/wm_version.h`、`windowsmonitor_version.rc` 和 `WindowsMonitor.manifest`，不要手动修改生成文件。
-- Windows 版本资源包含两个视图：`FileVersion` 固定四段数值（`0.6.0` 对应 `0.6.0.0`），`ProductVersion` 字符串保留完整 SemVer（含预发布后缀）。数值视图无法表达 `-rc.1`，也不参与预发布排序。
+- Windows 版本资源包含两个视图：`FileVersion` 固定四段数值（`0.6.1` 对应 `0.6.1.0`），`ProductVersion` 字符串保留完整 SemVer（含预发布后缀）。数值视图无法表达 `-rc.1`，也不参与预发布排序。
 - `VERSION` 变更后 CMake 会自动重新配置；详情弹窗、托盘菜单“关于”、`--version`、PE 版本资源使用同一份版本号。界面同时显示构建时的提交短哈希。
 
 ## 发布产物
@@ -15,7 +15,7 @@
 正式产物只有一个可执行文件：
 
 ```text
-release\0.6.0\WindowsMonitor-0.6.0-win-x64.exe
+release\0.6.1\WindowsMonitor-0.6.1-win-x64.exe
 ```
 
 它会导入的 DLL 只来自 Windows 系统目录（`KERNEL32`、`USER32`、`GDI32`、`gdiplus`、`pdh`、`dxgi`、`bcrypt` 等），不依赖 VC++ 运行库，也不要求主程序旁边放任何文件。主程序 manifest 为 `requireAdministrator`：每次启动都会弹出 UAC，确认后以管理员权限运行。诊断探针、温度探针、校准和测试工具仍是 `asInvoker`。可选温度功能的 13 个文件（辅助进程 exe + LibreHardwareMonitorLib 0.9.6 及其 11 个依赖 DLL）作为 RCDATA 内嵌在同一个 exe 中：
@@ -50,7 +50,7 @@ $env:Path = "C:\path\to\w64devkit\bin;$env:Path"
 
 1. 修改 `VERSION`、`CHANGELOG.md` 和需要更新的文档；运行测试。
 2. 提交全部修改。
-3. 创建指向该提交的 tag：`git tag -a v0.6.0 -m "WindowsMonitor 0.6.0"`。
+3. 创建指向该提交的 tag：`git tag -a v0.6.1 -m "WindowsMonitor 0.6.1"`。
 4. 运行发布脚本：
 
 ```powershell
@@ -100,5 +100,5 @@ pwsh -File .\tools\release.ps1
 
 - 代码签名（SHA-256 + RFC 3161 时间戳）；当前没有证书，正式发布前至少保留 `SHA256SUMS` 并说明未签名。
 - GitHub Actions 工作流 `ci.yml` 已覆盖 MSVC 与 w64devkit GCC/Ninja 构建、测试及 `release.ps1` 发布冒烟；tag 触发的自动发布和签名仍需后续接入。
-- 安装包、自动更新和 24 小时 soak test 尚未实现。
+- 安装包、自动更新尚未实现；12 小时高负载浸泡测试工具与实测已收录（见 README），24 小时完整 soak test 仍待执行。
 - 温度功能仍使用系统 .NET Framework 4.8；若将来要求彻底不依赖 .NET，需要单独评估 NativeAOT 或原生实现，不属于当前发布机制。

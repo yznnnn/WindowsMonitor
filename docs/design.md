@@ -225,7 +225,7 @@ WindowsMonitor.SensorHost.exe（.NET Framework C#）
 ### M5：产品化
 
 - 安装包、签名
-- 24 小时 soak test
+- 24 小时 soak test（12 小时高负载浸泡测试工具与实测已完成，见 README）
 - 高对比度、键盘操作
 - 自动更新策略
 - 工程审查整改与低占用、长跑稳定性优化：按 [docs/optimization.md](optimization.md) 的 P0–P3 批次推进，先修安全与稳定性底线，再补“默认开启任务栏监控”基准下的资源实测

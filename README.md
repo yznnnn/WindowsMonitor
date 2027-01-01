@@ -30,7 +30,7 @@
 - 锁屏、睡眠或手动暂停时采样线程进入无限等待休眠（0 次采样循环，状态变化即时唤醒）；恢复后重置采样基准
 - 自身资源监控：CPU、私有内存、GDI/USER 对象
 
-尚未实现：安装包/签名、24 小时 soak test、高对比度/键盘操作完善。界面不会用 0 或假数据代替不可用指标。
+尚未实现：安装包/签名、24 小时 soak test（已完成 12 小时高负载浸泡测试，见下文）、高对比度/键盘操作完善。界面不会用 0 或假数据代替不可用指标。
 
 ## 构建
 
@@ -143,6 +143,21 @@ VNT 组网从主面板底部“组网”卡片进入：卡片每档案一行显�
 - 手动暂停 / 会话挂起的零采样与即时唤醒由单元测试验证：暂停期间 `Sampler` 采样序列号在 700ms 窗口内 0 增长，会话挂起期间 600ms 窗口内 0 增长，恢复后立即继续采样且数值在合法区间（非目标但可选的“锁屏 60s 唤醒计数”与 24 小时 soak test 尚未执行）。
 
 24 小时 soak test（含开/关温度与任务栏、主题切换、睡眠/锁屏、Explorer 重启与网卡禁用扰动）仍需在发布机上按规程执行，本次未跑满 24 小时。
+
+### 高负载浸泡测试（12 小时）
+
+`tools/soak/SoakHarness.cs` 与 `tools/soak/report.ps1` 提供可重复的高负载浸泡测试与报告生成：持续 60%–80% CPU、4 GB 内存提交与每 5 分钟换页、每 15 分钟 GPU 计算负载、每 10 分钟网络下载突发、每 15 分钟磁盘读写，并穿插稀疏真实交互（每 30 分钟查看面板、少量设置切换、暂停、温度开关、VNT 连接/重启/空闲回收、Explorer 重启、SensorHost 恢复、单实例唤起）。每 2 秒采集 WindowsMonitor / SensorHost / vnt2_web 的 CPU、工作集、私有字节、句柄、GDI/USER、UI 响应延迟与窗口/任务栏状态，记录崩溃 dump、WER 与孤儿进程，并输出 CSV/JSONL 与 HTML 报告。
+
+0.6.0 发布包在本机（i5-1135G7 / 8 逻辑核 / Iris Xe，非提权 `RunAsInvoker`）完成 12 小时 2 秒采样测试：PASS，0 失败/0 警告/0 崩溃，238 个动作全部成功；私有字节均值 14.0 MB、最大 16.3 MB（前后段中位数 +0.88 MB），工作集均值 58.2 MB、最大 60.9 MB，句柄 649→652，GDI/USER 24→24 / 22→22，UI 响应最大 8 ms，主程序平均 CPU 0.49% 单核；VNT 空闲回收、SensorHost 强杀恢复约 6.3 秒、Explorer 重启恢复约 1.0 秒均通过。该轮未覆盖管理员专属路径（PawnIO CPU 温度、VNT TUN、接口跃点修改、开机启动）与真实睡眠/锁屏、网卡禁用，24 小时 soak 仍待执行。
+
+本地运行示例（编译脚本依赖 .NET Framework 4.8 `csc.exe`）：
+
+```powershell
+& 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe' /nologo /optimize+ /platform:x64 /target:exe /out:out\soak\wm_soak.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll tools\soak\SoakHarness.cs
+.\out\soak\wm_soak.exe --exe release\0.6.0\WindowsMonitor-0.6.0-win-x64.exe --probe out\build\ninja-release\bin\wm_probe.exe --calibrate out\build\ninja-release\bin\wm_calibrate.exe --out out\soak\run --duration 43200 --sample-ms 2000 --mem-gb 4 --cpu-base 60 --cpu-burst 80 --warmup-seconds 300 --tail-seconds 180 --report-script tools\soak\report.ps1
+# 也可单独重生成报告：
+pwsh -File tools\soak\report.ps1 -RunDir out\soak\run
+```
 
 可选温度模块的资源开销（0.2.0 的普通权限、仅 GPU 温度基线；0.2.2 管理员权限并使用 PawnIO 后尚未重新测量）：
 
